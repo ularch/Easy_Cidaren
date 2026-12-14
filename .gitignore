@@ -17,6 +17,7 @@ log/logs/*
 get token/fetch_token/token.txt
 get token/fetch_token/capture.log
 config/word_cache.sqlite3*
+config/wrong_memory.json
 
 # Build output
 /dist/
