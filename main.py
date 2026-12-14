@@ -190,7 +190,7 @@ class TaskWorker(QThread):
         except requests.exceptions.RequestException:
             raise
         except Exception as e:
-            if getattr(public_info, 'compat_mode', True):
+            if getattr(public_info, 'compat_mode', False):
                 main.logger.error(f"答题异常，兼容模式猜测答案：{e}", exc_info=True)
                 guessed = guess_answer(public_info, mode)
                 if guessed is not None:

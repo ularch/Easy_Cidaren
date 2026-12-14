@@ -75,7 +75,7 @@ class CompatibilityTests(unittest.TestCase):
         info.word_list = []
         self.assertEqual(answers.guess_answer(info, 51), 'zeaa')
 
-    def test_legacy_config_enables_compatibility_and_persists_changes(self):
+    def test_legacy_config_defaults_to_disabled_and_persists_changes(self):
         config = json.loads((Path(__file__).resolve().parents[1] / 'config/config.json').read_text(encoding='utf-8'))
         config.pop('compat_mode', None)
         with tempfile.TemporaryDirectory() as directory:
@@ -84,7 +84,7 @@ class CompatibilityTests(unittest.TestCase):
             target = config_path / 'config.json'
             target.write_text(json.dumps(config), encoding='utf-8')
             info = PublicInfo(directory)
-            self.assertTrue(info.compat_mode)
+            self.assertFalse(info.compat_mode)
             info.input_info(2, 3, 5, 15, True, 'gzip', compat_mode=False)
             self.assertFalse(PublicInfo(directory).compat_mode)
             self.assertFalse(json.loads(target.read_text(encoding='utf-8'))['compat_mode'])
