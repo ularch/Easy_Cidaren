@@ -20,7 +20,7 @@ from log.log import Log
 from publicInfo.publicInfo import PublicInfo
 from util.basic_util import extract_book_word, query_word_unit, check_task_window
 from util.handle_word_list import handle_word_result
-from api.update import get_update
+from api.update import get_update, version_key
 from decryptencrypt.debase64 import debase64
 from view.main_window import UiMainWindow
 
@@ -338,7 +338,11 @@ if __name__ == '__main__':
         def on_version_checked(latest_version):
             global update_dialog
             try:
-                if public_info.version < latest_version and public_info.know_version < latest_version:
+                # 检查失败时 get_update 返回 '0'，此时不提示更新
+                if not latest_version or latest_version == '0':
+                    return
+                latest = version_key(latest_version)
+                if version_key(public_info.version) < latest and version_key(public_info.know_version) < latest:
                     import view.update
                     update_dialog = view.update.Ui_Form(public_info, parent=ui)
                     update_dialog.exec()
