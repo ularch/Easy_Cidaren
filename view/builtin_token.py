@@ -120,7 +120,7 @@ class BuiltinTokenDialog(QDialog):
         main_layout.addWidget(separator)
         
         # 提示信息
-        hint_label = QLabel("提示：如果捕获失败，请检查是否已安装 mitmproxy 并关闭其他代理软件")
+        hint_label = QLabel("提示：如果捕获失败，请检查关闭其他代理软件或使用帮助->获取token中的第三方工具")
         hint_label.setStyleSheet("color: #666; font-size: 11px; padding: 5px;")
         hint_label.setWordWrap(True)
         main_layout.addWidget(hint_label)
