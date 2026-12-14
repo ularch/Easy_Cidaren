@@ -309,6 +309,20 @@ class UiMainWindow(QMainWindow):
         登录
         :return:
         """
+        # 外层兜底: Qt 槽函数里逃出的异常会触发 qFatal, 进程直接消失且不给用户任何提示
+        try:
+            self._token_login_impl()
+        except Exception as e:
+            if self.main_logger:
+                self.main_logger.error(f"登录过程发生未预期异常: {e}", exc_info=True)
+            self.warn_info.setStyleSheet("color: red;")
+            self.warn_info.setText(f"登录失败！发生未预期错误：{e}")
+            QMessageBox.warning(
+                self, "登录失败",
+                f"登录过程中发生未预期错误：\n{e}\n\n详细信息已写入日志，"
+                "请通过「帮助->导出日志」反馈给作者。")
+
+    def _token_login_impl(self):
         self.warn_info.setText("")
         input_text = self.token_input.text()
         if '\n' in input_text:
@@ -318,35 +332,43 @@ class UiMainWindow(QMainWindow):
         if self.token == '':
             self.warn_info.setStyleSheet("color: red;")
             self.warn_info.setText("登录失败！请输入token！")
+            return
+        result = verify_token(self.token)
+        self.warn_info.setStyleSheet("color: red;")
+        if result == 1:
+            self.warn_info.setText("登录失败！token已过期，请重新获取！")
+        elif result == 2:
+            self.warn_info.setText("登录失败！HTTP请求错误！")
+        elif result == 3:
+            self.warn_info.setText("登录失败！请检查网络连接！")
+        elif result == 4:
+            self.warn_info.setText("登录失败！响应内容不是有效的JSON格式！")
+        elif result == 5:
+            self.warn_info.setText("登录失败！请检查token获取软件是否关闭！")
+        elif result == 6:
+            self.warn_info.setText("登录失败！请检查或关闭代理软件！")
+        elif result == 7:
+            self.warn_info.setText("登录失败！请检查网络连接！")
+        elif result == 8:
+            self.warn_info.setText("登录失败！需在词达人App或微信中完成安全验证后重试！")
+        elif result == 9:
+            self.warn_info.setText("登录失败！登录接口返回格式已变更，请更新到最新版本或反馈给作者！")
         else:
-            result = verify_token(self.token)
-            self.warn_info.setStyleSheet("color: red;")
-            if result == 1:
-                self.warn_info.setText("登录失败！token已过期，请重新获取！")
-            elif result == 2:
-                self.warn_info.setText("登录失败！HTTP请求错误！")
-            elif result == 3:
-                self.warn_info.setText("登录失败！请检查网络连接！")
-            elif result == 4:
-                self.warn_info.setText("登录失败！响应内容不是有效的JSON格式！")
-            elif result == 5:
-                self.warn_info.setText("登录失败！请检查token获取软件是否关闭！")
-            elif result == 6:
-                self.warn_info.setText("登录失败！请检查或关闭代理软件！")
-            elif result == 7:
-                self.warn_info.setText("登录失败！请检查网络连接！")
-            else:
-                self.warn_info.setStyleSheet("color: green;")
-                self.warn_info.setText("登录成功！")
-                self.update_output_info("登录成功！")
-                student_name = result['data']['user_info']['student_name']
-                student_code = result['data']['user_info']['student_code']
-                school_name = result['data']['user_info']['school_name']
-                class_name = result['data']['user_info']['class_name']
-                self.user_info.setText(f"{student_name} {student_code} {school_name} {class_name}")
-                self.update_output_info("用户信息获取成功！")
-                requests.set_token(self.token)
-                self.get_task_list()
+            data = result.get('data') if isinstance(result, dict) else {}
+            user_info = data.get('user_info') if isinstance(data, dict) else {}
+            if not isinstance(user_info, dict):
+                user_info = {}
+            student_name = user_info.get('student_name', '')
+            student_code = user_info.get('student_code', '')
+            school_name = user_info.get('school_name', '')
+            class_name = user_info.get('class_name', '')
+            self.warn_info.setStyleSheet("color: green;")
+            self.warn_info.setText("登录成功！")
+            self.update_output_info("登录成功！")
+            self.user_info.setText(f"{student_name} {student_code} {school_name} {class_name}")
+            self.update_output_info("用户信息获取成功！")
+            requests.set_token(self.token)
+            self.get_task_list()
 
     def get_task_list(self):
         """
