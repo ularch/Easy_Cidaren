@@ -172,10 +172,26 @@ pip install -r requirements.txt
 3. 后续与使用软件相同
 
 ## 支持项目
-**[请我喝杯奶茶☕️](https://afdian.com/a/ularch)**
+  <a href="https://afdian.com/a/ularch"><img width="200" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.png" alt=""></a>
 
 <div align="center">
 🌟 请点点右上角的 Star，多多支持本项目开发~
 </div>
 
-[![Stargazers over time](https://starchart.cc/ularch/Easy_Cidaren.svg?variant=adaptive)](https://starchart.cc/ularch/Easy_Cidaren)
+## 🍀 贡献者
+
+感谢以下贡献者对本项目做出的贡献，如有问题或建议，请提交 [Issue](https://github.com/ularch/Easy_Cidaren/issues) 或 [Pull Request](https://github.com/ularch/Easy_Cidaren/pulls)。
+
+><a href="https://github.com/ularch/Easy_Cidaren/graphs/contributors">
+>  <img src="https://contrib.rocks/image?repo=ularch/Easy_Cidaren" />
+></a>
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=ularch%2Feasy_cidaren&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ularch/easy_cidaren&type=date&theme=dark&legend=bottom-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ularch/easy_cidaren&type=date&legend=bottom-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=ularch/easy_cidaren&type=date&legend=bottom-right" />
+ </picture>
+</a>
