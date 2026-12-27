@@ -26,7 +26,7 @@ from log.log import Log
 from publicInfo.publicInfo import PublicInfo
 from util.basic_util import extract_book_word, query_word_unit, check_task_window
 from util.handle_word_list import handle_word_result
-from api.update import get_update, version_key
+from api.update import get_release, version_key
 from view.main_window import UiMainWindow
 
 
@@ -360,24 +360,24 @@ if __name__ == '__main__':
         ui.show()
 
         class UpdateCheckThread(QThread):
-            version_ready = pyqtSignal(str)
+            version_ready = pyqtSignal(str, str)
 
             def run(self):
-                self.version_ready.emit(get_update())
+                self.version_ready.emit(*get_release())
 
         update_thread = UpdateCheckThread()
         update_dialog = None
 
-        def on_version_checked(latest_version):
+        def on_version_checked(latest_version, notes):
             global update_dialog
             try:
-                # 检查失败时 get_update 返回 '0'，此时不提示更新
+                # 检查失败时版本号为 '0'，此时不提示更新
                 if ui._close_pending or not latest_version or latest_version == '0':
                     return
                 latest = version_key(latest_version)
                 if version_key(public_info.version) < latest and version_key(public_info.know_version) < latest:
                     import view.update
-                    update_dialog = view.update.Ui_Form(public_info, parent=ui)
+                    update_dialog = view.update.Ui_Form(public_info, latest_version, notes, parent=ui)
                     update_dialog.exec()
             except Exception as e:
                 main.logger.error(f"检查更新提示异常: {e}")

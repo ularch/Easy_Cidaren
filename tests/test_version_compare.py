@@ -21,7 +21,7 @@ class VersionKeyTests(unittest.TestCase):
         self.assertEqual(version_key('1.6.0'), version_key('1.6.0.0'))
 
     def test_failure_marker_is_older_than_any_release(self):
-        # get_update() 失败时返回 '0'，不应被当成"有新版本"
+        # 更新检查失败时版本号为 '0'，不应被当成"有新版本"
         self.assertLess(version_key('0'), version_key('1.6.0'))
 
     def test_v_prefix_and_suffix_are_ignored(self):

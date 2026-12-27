@@ -1,84 +1,62 @@
 import os
-import sys
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QDialog, QApplication
+from PyQt6.QtWidgets import QDialog
 
 import api.update as update
 
 
 class Ui_Form(QDialog):
-    def __init__(self, public_info, parent=None):
-        super(Ui_Form, self).__init__(parent)
+    def __init__(self, public_info, latest_version, notes, parent=None):
+        super().__init__(parent)
         self.public_info = public_info
-        self._now_version = public_info.version  # 初始化当前版本
-        self._new_version = update.get_update()  # 获取最新版本
-        self._update_detail = update.get_update_detail()  # 获取更新详情
-        self.setupUi(self)
-
-    def setupUi(self, Form):
-        Form.setObjectName("Form")
-        Form.resize(400, 200)
-        # 固定窗口大小，禁止缩放
-        Form.setFixedSize(400, 200)
-        # 设置窗口图标
-        icon_path = os.path.join(os.path.dirname(__file__), '..', 'assets', 'icon.ico')
-        if os.path.exists(icon_path):
-            Form.setWindowIcon(QIcon(icon_path))
-
+        self._new_version = latest_version
+        self.setWindowTitle("软件更新")
+        self.resize(600, 460)
+        self.setMinimumSize(380, 240)
         self.setModal(True)
         self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        self.label = QtWidgets.QLabel(parent=Form)
-        self.label.setGeometry(QtCore.QRect(10, 10, 381, 16))
-        self.label.setObjectName("label")
-        self.label_2 = QtWidgets.QLabel(parent=Form)
-        self.label_2.setGeometry(QtCore.QRect(10, 30, 381, 20))
-        sizePolicy = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,
-                                           QtWidgets.QSizePolicy.Policy.Preferred)
-        sizePolicy.setHorizontalStretch(0)
-        sizePolicy.setVerticalStretch(0)
-        sizePolicy.setHeightForWidth(self.label_2.sizePolicy().hasHeightForWidth())
-        self.label_2.setSizePolicy(sizePolicy)
-        self.label_2.setObjectName("label_2")
-        self.confirmBtn = QtWidgets.QPushButton(parent=Form)
-        self.confirmBtn.setGeometry(QtCore.QRect(310, 170, 75, 24))
-        self.confirmBtn.setObjectName("pushButton")
-        self.confirmBtn_2 = QtWidgets.QPushButton(parent=Form)
-        self.confirmBtn_2.setGeometry(QtCore.QRect(220, 170, 75, 24))
-        self.confirmBtn_2.setObjectName("pushButton_2")
-        self.confirmBtn_3 = QtWidgets.QPushButton(parent=Form)
-        self.confirmBtn_3.setGeometry(QtCore.QRect(130, 170, 75, 24))
-        self.confirmBtn_3.setObjectName("pushButton_3")
-        self.textBrowser = QtWidgets.QTextBrowser(parent=Form)
-        self.textBrowser.setGeometry(QtCore.QRect(10, 50, 381, 111))
-        self.textBrowser.setObjectName("textBrowser")
+        icon_path = os.path.join(os.path.dirname(__file__), '..', 'assets', 'icon.ico')
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
 
-        self.retranslateUi(Form)
-        QtCore.QMetaObject.connectSlotsByName(Form)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        versions = QtWidgets.QLabel(self)
+        versions.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        versions.setWordWrap(True)
+        versions.setText(f"当前版本：{public_info.version}    最新版本：{latest_version}")
+        layout.addWidget(versions)
 
-        # 点击取消事件
-        self.confirmBtn.clicked.connect(self.cancel)
-        # 点击前往更新事件
-        self.confirmBtn_2.clicked.connect(self.go_update)
-        # 点击忽略事件
-        self.confirmBtn_3.clicked.connect(self.ignore)
+        self.textBrowser = QtWidgets.QTextBrowser(self)
+        self.textBrowser.setOpenLinks(False)
+        self.textBrowser.anchorClicked.connect(self.open_link)
+        doc = self.textBrowser.document()
+        doc.setDocumentMargin(12)
+        features = QtGui.QTextDocument.MarkdownFeature
+        if notes and notes.strip():
+            doc.setMarkdown(notes, features.MarkdownDialectGitHub | features.MarkdownNoHTML)
+            self.textBrowser.moveCursor(QtGui.QTextCursor.MoveOperation.Start)
+        else:
+            self.textBrowser.setPlainText("此版本暂无更新说明，可点击“前往更新”查看发布页面。")
+        layout.addWidget(self.textBrowser, 1)
 
+        buttons = QtWidgets.QHBoxLayout()
+        layout.addLayout(buttons)
+        buttons.addStretch()
+        for title, action in (("忽略此版本", self.ignore), ("前往更新", self.go_update), ("取消", self.cancel)):
+            button = QtWidgets.QPushButton(title, self)
+            button.clicked.connect(action)
+            button.setAutoDefault(False)
+            buttons.addWidget(button)
         update.update.logger.info("检测到更新")
 
-    def retranslateUi(self, Form):
-        _translate = QtCore.QCoreApplication.translate
-        Form.setWindowTitle(_translate("Form", "软件更新"))
-        self.label.setText(_translate("Form", f"当前版本：{self._now_version}"))
-        self.label_2.setText(_translate("Form", f"最新版本：{self._new_version}"))
-        self.confirmBtn.setText(_translate("Form", "取消"))
-        self.confirmBtn_2.setText(_translate("Form", "前往更新"))
-        self.confirmBtn_3.setText(_translate("Form", "忽略此版本"))
-        self.textBrowser.setHtml(_translate("Form",
-                                            "<!DOCTYPE HTML>"
-                                            "<html><head><meta charset=\"utf-8\" /></head><body>"
-                                            f"{self._update_detail}"
-                                            "</body></html>"))
+    @staticmethod
+    def open_link(url):
+        if url.scheme() in ("https", "http") and url.host():
+            QtGui.QDesktopServices.openUrl(url)
 
     def cancel(self):
         self.reject()
@@ -94,9 +72,3 @@ class Ui_Form(QDialog):
             QtWidgets.QMessageBox.warning(self, "保存失败", f"未能保存设置。{exc}")
             return
         self.accept()
-
-if __name__ == '__main__':
-    app = QApplication(sys.argv)
-    update = Ui_Form()
-    update.show()
-    app.exec()

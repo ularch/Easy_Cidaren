@@ -1,5 +1,4 @@
 import requests
-import json
 import re
 
 from log.log import Log
@@ -23,30 +22,17 @@ def version_key(version) -> tuple:
     return tuple(parts[:4])
 
 
-
-def get_update() -> str:
+def get_release() -> tuple[str, str]:
+    """一次请求取得同一版本的标签与 Markdown 正文，失败时不提示更新。"""
     try:
         response = requests.get("https://api.github.com/repos/ularch/Easy_Cidaren/releases/latest", timeout=(3, 5))
-        if response.status_code == 200:
-            data = json.loads(response.text)
-            return data["tag_name"]
-        else:
-            update.logger.error("获取更新失败")
-            return '0'
+        response.raise_for_status()
+        data = response.json()
+        tag = data["tag_name"]
+        if not isinstance(tag, str) or not tag.strip():
+            raise ValueError("无效的版本标签")
+        body = data.get("body")
+        return tag.strip(), body.strip() if isinstance(body, str) else ""
     except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
         update.logger.error("获取更新失败")
-        return '0'
-
-
-def get_update_detail() -> str:
-    try:
-        response = requests.get("https://api.github.com/repos/ularch/Easy_Cidaren/releases/latest", timeout=(3, 5))
-        if response.status_code == 200:
-            data = json.loads(response.text)
-            return data["body"]
-        else:
-            update.logger.error("获取更新内容失败")
-            return 'null'
-    except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
-        update.logger.error("获取更新内容失败")
-        return 'null'
+        return "0", ""
