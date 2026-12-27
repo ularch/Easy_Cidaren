@@ -304,6 +304,43 @@ class SubmissionSafetyTests(unittest.TestCase):
         self.assertFalse(self.success)
         self.assertIn('尚未确认任务完成', self.errors[0])
 
+    def test_final_study_save_returning_to_selection_ends_round_once(self):
+        for total in (117, 150):
+            with self.subTest(total=total), patch.object(main, 'answer', return_value=0):
+                self.start.get.return_value = ok(dict(EXAM, topic_done_num=total, topic_total=total))
+                self.send.post.reset_mock()
+                self.send.post.side_effect = [ok({'topic_code': 'verified', 'answer_result': 1}),
+                                              reply(NEED_WORDS)]
+                self.run_tasks(STUDY)
+                self.assertEqual(len(self.success), 1)
+                self.assertFalse(self.errors)
+                self.assertEqual([call.args[0].split('/')[-1] for call in self.send.post.call_args_list],
+                                 ['VerifyAnswer', 'SubmitAnswerAndSave'])
+                self.choose.post.assert_not_called()
+
+    def test_selection_requires_valid_final_progress_and_study_task(self):
+        self.send.post.return_value = reply(NEED_WORDS)
+        for done, total in ((149, 150), (151, 150), (None, None), (0, 0), (True, 1), ('2', '2')):
+            self.ctx.exam = dict(EXAM, topic_done_num=done, topic_total=total)
+            with self.subTest(done=done, total=total), self.assertRaises(response.WordSelectionRequiredError):
+                main_api.next_exam(self.ctx)
+        self.ctx.exam = dict(EXAM, topic_done_num=150, topic_total=150)
+        self.start.get.return_value = reply(NEED_WORDS)
+        for operation in (main_api.get_exam, main_api.skip_exam, lambda ctx: main_api.submit_result(ctx, 0)):
+            with self.assertRaises(response.WordSelectionRequiredError):
+                operation(self.ctx)
+        self.ctx.task_type, self.ctx.task_type_int = 'ClassTask', 2
+        with self.assertRaises(response.WordSelectionRequiredError):
+            main_api.next_exam(self.ctx)
+
+    def test_final_study_topic_does_not_mask_verification_or_timeout(self):
+        self.ctx.exam = dict(EXAM, topic_done_num=150, topic_total=150)
+        self.send.post.side_effect = [reply(VERIFY), requests.ReadTimeout()]
+        for error in (response.SecurityVerifyError, response.SubmissionUnconfirmedError):
+            with self.assertRaises(error):
+                main_api.next_exam(self.ctx)
+            self.assertIsInstance(self.ctx.exam, dict)
+
     def test_last_read_card_completes_once(self):
         self.start.get.return_value = ok(dict(EXAM, topic_mode=0))
         self.send.post.return_value = reply(COMPLETE)

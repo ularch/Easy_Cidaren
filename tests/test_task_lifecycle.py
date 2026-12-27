@@ -260,6 +260,27 @@ class WindowTests(unittest.TestCase):
                 self.assertFalse(w.batch_start.isEnabled())
                 self.assertTrue(w.login.isEnabled())
 
+    def test_final_study_card_returns_to_selection_and_refreshes_list(self):
+        w = self.window
+        w.self_study_task.setChecked(True)
+        session = Mock()
+        session.post.return_value.json.return_value = {'code': 20001, 'msg': '需要选词！'}
+
+        def last_card(ctx):
+            ctx.exam = dict(topic_mode=0, topic_code='last', topic_done_num=1, topic_total=1)
+
+        with patch.object(main.TaskWorker, 'complete_self_study', lambda worker, task: worker._answer_loop()), \
+                patch.object(main, 'get_exam', side_effect=last_card), patch.object(questions, 'task_wait'), \
+                patch.object(request_header, 'rqs2_session', session), \
+                patch.object(main_window, 'get_self_study_tasks') as refresh, \
+                patch.object(QMessageBox, 'warning') as warning, patch.object(QMessageBox, 'information') as done:
+            w._start_worker([STUDY], batch=False)
+            self.wait_until(lambda: w.task_worker is None and refresh.called)
+            done.assert_called_once()
+            warning.assert_not_called()
+            session.post.assert_called_once()
+            refresh.assert_called_once()
+
     def test_incomplete_batch_shows_warning_instead_of_success(self):
         w = self.window
         self.info._play_music = True

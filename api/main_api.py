@@ -6,7 +6,7 @@ from functools import wraps
 import api.request_header as requests
 from api.response import (
     ApiResponseError, InvalidResponseError, SecurityVerifyError, StopBatchError,
-    SubmissionUnconfirmedError, TaskNotEffectiveError, WordCardDataError,
+    SubmissionUnconfirmedError, TaskNotEffectiveError, WordCardDataError, WordSelectionRequiredError,
     decode_data, handle_response, known_encoding,
 )
 from decryptencrypt.encrypt_md5 import encrypt_md5
@@ -195,7 +195,14 @@ def get_exam(public_info):
     public_info.exam = _read_exam(rsp)
 
 
-# next exam
+def _last_study_topic(public_info):
+    exam = public_info.exam
+    if public_info.task_type != 'StudyTask' or public_info.task_type_int != 3 or not isinstance(exam, dict):
+        return False
+    done, total = exam.get('topic_done_num'), exam.get('topic_total')
+    return type(done) is int and type(total) is int and done == total and total > 0
+
+
 def next_exam(public_info):
     # 获取每一题提交的用时，500为一秒
     min_time = public_info.spend_min_time * 500
@@ -214,8 +221,15 @@ def next_exam(public_info):
     sign = encrypt_md5(
         "&".join([f'{key}={value}' for key, value in params.items()]) + 'ajfajfamsnfaflfasakljdlalkflak')  # 加密
     params.update({'sign': sign})
-    public_info.exam = post_once(requests.rqs2_session.post, basic_url + url, task=public_info,
-                                 parse=_read_exam, data=json.dumps(params))
+    try:
+        public_info.exam = post_once(requests.rqs2_session.post, basic_url + url, task=public_info,
+                                     parse=_read_exam, data=json.dumps(params))
+    except WordSelectionRequiredError:
+        # 自学末题保存后可能直接回到选词页。初次取题、判分和跳过不适用。
+        if not _last_study_topic(public_info):
+            raise
+        api.logger.info("自学末题保存后返回选词提示，本轮结束，等待刷新任务进度")
+        public_info.exam = 'complete'
 
 
 def check_is_self_built(func):
