@@ -18,7 +18,7 @@ class PacingTests(unittest.TestCase):
     def test_wait_uses_configured_range(self):
         with patch.object(main.random, 'uniform', return_value=3.25) as sample, \
                 patch.object(main.random, 'random', return_value=0.5), \
-                patch.object(main.time, 'sleep') as sleep:
+                patch.object(self.worker._stop_event, 'wait') as sleep:
             self.worker._pacing_delay(SimpleNamespace(min_time=2, max_time=6))
             sample.assert_called_once_with(2, 6)
             sleep.assert_called_once_with(3.25)
@@ -26,14 +26,14 @@ class PacingTests(unittest.TestCase):
     def test_occasional_pause_extends_regular_wait(self):
         with patch.object(main.random, 'uniform', side_effect=[1.5, 4.0]), \
                 patch.object(main.random, 'random', return_value=0.02), \
-                patch.object(main.time, 'sleep') as sleep:
+                patch.object(self.worker._stop_event, 'wait') as sleep:
             self.worker._pacing_delay(SimpleNamespace(min_time=1, max_time=2))
             sleep.assert_called_once_with(5.5)
 
     def test_nonpositive_bounds_still_wait_at_least_one_second(self):
         with patch.object(main.random, 'uniform', return_value=1) as sample, \
                 patch.object(main.random, 'random', return_value=0.5), \
-                patch.object(main.time, 'sleep') as sleep:
+                patch.object(self.worker._stop_event, 'wait') as sleep:
             self.worker._pacing_delay(SimpleNamespace(min_time=0, max_time=0))
             sample.assert_called_once_with(1, 1)
             sleep.assert_called_once_with(1)

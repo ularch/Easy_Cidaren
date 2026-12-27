@@ -1,8 +1,7 @@
 import json
+from contextlib import closing
 
 import api.request_header as requests
-import brotli
-from decryptencrypt.encrypt_md5 import encrypt_md5
 from log.log import Log
 from util.basic_util import create_timestamp
 
@@ -13,11 +12,12 @@ login = Log("login")
 
 
 def verify_token(token):
-    requests.set_token(token)
     timestamp = create_timestamp()
     url = f'Student/Main?timestamp={timestamp}&version=2.6.1.231204&app_type=1'
     try:
-        response = requests.rqs_session.get(basic_url + url)
+        # 只使用临时会话，验证成功后由主窗口统一切换账号。
+        with closing(requests.new_session(token)) as session:
+            response = session.get(basic_url + url)
         login.logger.info(f"压缩编码格式：{response.headers.get('Content-Encoding')}")
         response.raise_for_status()  # 检查HTTP状态码
         result = response.json()
@@ -29,7 +29,6 @@ def verify_token(token):
         return 3
     except json.JSONDecodeError as e:
         login.logger.error(f"【响应内容不是有效的JSON格式】: {e}")
-        login.logger.error(f"响应内容: {response.text}")
         return 4
     except requests.exceptions.SSLError as e:
         login.logger.error(f"【SSL错误】：{e}")
@@ -40,6 +39,9 @@ def verify_token(token):
     except requests.exceptions.ConnectionError as e:
         login.logger.error(f"【连接错误】: {e}")
         return 7
+    except requests.exceptions.RequestException as e:
+        login.logger.error(f"登录请求失败（{type(e).__name__}）")
+        return 7
 
     # 回包结构校验放在 try 之外: 结构异常要返回明确状态, 不能让 KeyError 逃出调用方
     if not isinstance(result, dict):
@@ -47,7 +49,7 @@ def verify_token(token):
         return 9
     code = result.get('code')
     # 11003 是「需安全验证」, 不是 token 过期: 混在一起会让用户反复重抓 token
-    if code == 11003:
+    if code in (11003, '11003'):
         login.logger.error(f"【需安全验证】: {result.get('msg')}")
         return 8
     # 判断是否过期 code = 1 为未过期

@@ -48,16 +48,17 @@ def response_of(payload, status=200):
 
 class VerifyTokenTests(unittest.TestCase):
     def call(self, payload=None, exc=None):
-        # request_header.rqs_session 初始是 ''，由 set_token() 创建；这里把 set_token 置空
-        # 并整体替换 rqs_session，避免打到字符串上
         session = Mock()
         if exc is None:
             session.get.return_value = response_of(payload)
         else:
             session.get.side_effect = exc
-        with patch.object(login_module.requests, "set_token", lambda token: None), \
-                patch.object(login_module.requests, "rqs_session", session):
-            return verify_token("dummy-token")
+        with patch.object(login_module.requests, "new_session", return_value=session), \
+                patch.object(login_module.requests, "set_token") as activate:
+            result = verify_token("dummy-token")
+        activate.assert_not_called()
+        session.close.assert_called_once()
+        return result
 
     def test_normal_payload_returns_full_result(self):
         result = self.call(PASSPORT_OK)
@@ -87,6 +88,11 @@ class VerifyTokenTests(unittest.TestCase):
         import requests as requests_lib
         exc = requests_lib.exceptions.HTTPError("500")
         self.assertEqual(self.call(exc=exc), 2)
+
+    def test_timeout_and_unexpected_transport_error_are_handled(self):
+        import requests as requests_lib
+        self.assertEqual(self.call(exc=requests_lib.ReadTimeout()), 3)
+        self.assertEqual(self.call(exc=requests_lib.exceptions.ChunkedEncodingError()), 7)
 
 
 class LoginSlotTests(unittest.TestCase):

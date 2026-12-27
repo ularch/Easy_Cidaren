@@ -2,6 +2,8 @@ import os
 
 import requests
 from requests import exceptions
+from api.response import REQUEST_TIMEOUT
+from log.log import set_log_token
 from publicInfo.publicInfo import PublicInfo
 
 from decryptencrypt.encrypt_md5 import encrypt_md5
@@ -25,34 +27,53 @@ headers = {"Host": "app.vocabgo.com",
            "Accept-Encoding": PublicInfo(root_path).accept_encoding
            }
 
-rqs_session = rqs2_session = rqs3_session = class_task_request = rsq_self_built = ''
+rqs_session = rqs2_session = rqs3_session = class_task_request = rsq_self_built = None
+
+
+class _Session(requests.Session):
+    def request(self, method, url, **kwargs):
+        if kwargs.get('timeout') is None:
+            kwargs['timeout'] = REQUEST_TIMEOUT
+        if method.upper() == 'POST':
+            kwargs['allow_redirects'] = False
+        return super().request(method, url, **kwargs)
+
+
+def new_session(token):
+    session = _Session()
+    session.headers = headers.copy()
+    session.headers['Usertoken'] = token
+    return session
+
+
+def clear_token():
+    global Token, rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built
+    previous = (rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built)
+    rqs_session = rqs2_session = rqs3_session = class_task_request = rsq_self_built = None
+    Token = ''
+    set_log_token('')
+    for session in previous:
+        if session is not None:
+            session.close()
 
 
 def set_token(token):
-    # 更新全局变量
-    global Token
+    global Token, rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built
+    clear_token()
+    set_log_token(token)
     Token = token
-    global rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built
-    requests.DEFAULT_RETRIES = 5
-    rqs_session = requests.session()
-    rqs_session.headers = headers
-    rqs_session.headers.update({'Usertoken': Token})
+    rqs_session = new_session(token)
     # submit request header
-    rqs2_session = requests.session()
-    rqs2_session.keep_alive = False
-    rqs2_session.headers = headers.copy()
+    rqs2_session = new_session(token)
     rqs2_session.headers.update(
         {"Authorization-V": "c4ca4238a0b923820dcc509a6f75849b", 'Usertoken': Token, "Origin": "https://app.vocabgo.com",
          "Content-Type": "application/json", "Content-Length": "393"})
-    rqs3_session = requests.session()
-    rqs3_session.headers = headers.copy()
+    rqs3_session = new_session(token)
     rqs3_session.headers.update({"Origin": "https://app.vocabgo.com", 'Usertoken': Token,
                                  "Content-Type": "application/json", "Content-Length": "460"})
-    class_task_request = requests.session()
-    class_task_request.headers = headers
+    class_task_request = new_session(token)
     # self_built request
-    rsq_self_built = requests.session()
-    rsq_self_built.headers = headers.copy()
+    rsq_self_built = new_session(token)
     rsq_self_built.headers.update(
         {"Origin": "https://app.vocabgo.com", "Referer": "https://app.vocabgo.com", "Host": 'resource.vocabgo.com',
          "X-Requested-With": 'com.tencent.mm'})

@@ -4,10 +4,14 @@ import time
 from functools import wraps
 
 import api.request_header as requests
-from decryptencrypt.debase64 import debase64, JV_TWO, JV_THREE
+from api.response import (
+    ApiResponseError, InvalidResponseError, SecurityVerifyError, StopBatchError,
+    SubmissionUnconfirmedError, TaskNotEffectiveError, WordCardDataError,
+    decode_data, handle_response, known_encoding,
+)
 from decryptencrypt.encrypt_md5 import encrypt_md5
 from log.log import Log, get_file_logger
-from publicInfo.publicInfo import PublicInfo
+from util.task_control import check_cancelled, task_wait
 from util.answer_lib import add_answer, add_word_answer
 from util.wrong_memory import record as record_wrong_answer
 from util.basic_util import create_timestamp, resolve_word_ci
@@ -25,108 +29,75 @@ _word_info_cache = {}
 _WORD_CACHE_LIMIT = 2000
 
 
-class SecurityVerifyError(Exception):
-    """服务端风控: 11003 需安全验证(要求用户在 App/微信端完成验证), 重试无意义, 应立即停止并提示"""
-
-
 class TaskWordMappingError(Exception):
     """自建任务单词无法映射到词表及对应单元。"""
 
 
-class TaskNotEffectiveError(Exception):
-    """服务端 20005 任务未生效"""
+def _read_exam(response):
+    body = handle_response(response, exam=True)
+    if body is None:
+        return 'complete'
+    exam = decode_data(body, '题目')
+    if type(exam.get('topic_mode')) is not int or not _valid_topic(exam):
+        raise InvalidResponseError('题目缺少有效的题型或题目标识')
+    return exam
 
 
-class WordCardDataError(Exception):
-    """服务端 120 卡片数据错误"""
+def _valid_topic(data):
+    return isinstance(data.get('topic_code'), str) and bool(data['topic_code'].strip())
 
 
-class ApiResponseError(Exception):
-    """服务端拒绝请求或响应无法解码, 交给任务级处理。"""
+def _read_result(response):
+    result = decode_data(handle_response(response), '判分')
+    if not _valid_topic(result):
+        raise InvalidResponseError('判分响应缺少题目标识')
+    if type(result.get('answer_result')) is not int or result['answer_result'] not in (1, 2):
+        raise InvalidResponseError('判分响应缺少有效的判分结果')
+    return result
 
 
-# response is 200
-def handle_response(response):
-    """
-    检查response
-    :param response:
-    :return:
-    """
-    response_json = response.json()
-    code = response_json['code']
-    # error_view.showUI()
-    if code == 11003:
-        api.logger.error(f"需安全验证: {response.text}")
-        raise SecurityVerifyError("服务端需安全验证，请打开词达人 App/微信完成安全验证后重试")
-    # 20005: 任务未生效
-    if code == 20005:
-        api.logger.error(f"任务未生效: {response.text}")
-        raise TaskNotEffectiveError(response_json.get('msg') or '任务未生效')
-    # 120: 请求的词形不在本单元词卡内
-    if code == 120:
-        api.logger.error(f"卡片数据错误: {response.text}")
-        raise WordCardDataError(response_json.get('msg') or '卡片数据错误')
-    if code == 1:
-        # 获取成功
-        api.logger.info(f"请求成功{response.text}")
-    # complete exam
-    elif code == 20001 and response_json['data'] or code == 20004:
-        pass
-    elif code == 0 and response_json['msg'] == '加载单词卡片失败，请重新加载':
-        api.logger.error("查找不到单词(第三方库转原型失败),请手动答题")
-        raise LookupError("查找不到单词,请手动答题")
-    else:
-        api.logger.error(f"请求有问题{response.text}")
-        raise ApiResponseError("请求有问题，中止程序")
+def _check_acknowledgement(response):
+    if not known_encoding(handle_response(response)):
+        raise InvalidResponseError('提交响应格式无法识别')
+    return response
 
 
-def check_jv_and_retry_post(request_func, url, **kwargs):
-    """
-    检查post请求的jv
-    :param request_func:
-    :param url:
-    :param kwargs:
-    :return:
-    """
-    for _ in range(5):
+def post_once(request_func, url, *, task=None, parse=_check_acknowledgement, **kwargs):
+    """写请求只发一次，禁止重定向重放。判定结果之前不更新任务状态。"""
+    check_cancelled(task)
+    kwargs['allow_redirects'] = False
+    try:
         response = request_func(url, **kwargs)
-        try:
-            response_json = response.json()
-            jv = str(response_json.get('jv', ''))
-            if not jv or jv == '0' or jv in JV_TWO or jv in JV_THREE:
-                return response
-        except Exception:
-            return response
-        time.sleep(random.uniform(2, 3))
-    api.logger.error("连续5次请求jv均不在已知范围内")
-    raise ApiResponseError("jv解码失败")
+        check_cancelled(task)
+        return parse(response)
+    except (requests.exceptions.RequestException, TimeoutError, InvalidResponseError) as exc:
+        reason = str(exc) if isinstance(exc, InvalidResponseError) else '网络超时或连接异常'
+        raise SubmissionUnconfirmedError(
+            f'{reason}，提交结果未确认。已停止自动提交，请先在词达人中核对进度'
+        ) from exc
 
 
-def check_jv_and_retry_get(request_func, url, **kwargs):
-    """
-    检查get请求的jv
-    :param request_func:
-    :param url:
-    :param kwargs:
-    :return:
-    """
-    for _ in range(5):
+# 兼容无头脚本的旧导入，旧入口也只能发送一次。
+check_jv_and_retry_post = post_once
+
+
+def check_jv_and_retry_get(request_func, url, *, task=None, **kwargs):
+    """仅在只读查词时保留原有的有限重试。业务错误和取消立即上抛。"""
+    for attempt in range(5):
+        check_cancelled(task)
         response = request_func(url, **kwargs)
-        try:
-            response_json = response.json()
-            jv = str(response_json.get('jv', ''))
-            if not jv or jv == '0' or jv in JV_TWO or jv in JV_THREE:
-                return response
-        except Exception:
-            return response
-        time.sleep(random.uniform(2, 3))
-    api.logger.error("连续5次请求jv均不在已知范围内")
-    raise ApiResponseError("jv解码失败")
+        check_cancelled(task)
+        body = handle_response(response)
+        if known_encoding(body):
+            return body
+        if attempt < 4:
+            task_wait(task, random.uniform(2, 3))
+    raise InvalidResponseError('查词响应格式无法识别')
 
 
 def is_close() -> bool:
     url = 'https://gitee.com/hhhuuuu/cdr/access/add_access_log'
-    rsp = requests.requests.get(url)
+    rsp = requests.requests.get(url, timeout=requests.REQUEST_TIMEOUT)
     if rsp.status_code == 200:
         return True
     else:
@@ -139,7 +110,7 @@ def skip_exam(public_info):
     :return:
     """
     api.logger.info("无法完成，跳过题目")
-    url = f'{PublicInfo.task_type}/SkipAnswer'
+    url = f'{public_info.task_type}/SkipAnswer'
     params = {'it_font_size': 42,
               'it_img_w': 804,
               'opt_font_c': '#000000',
@@ -151,23 +122,16 @@ def skip_exam(public_info):
               'version': '2.6.2.24031302'}
     sign = encrypt_md5("&".join([f'{key}={value}' for key, value in params.items()]) + 'ajfajfamsnfaflfasakljdlalkflak')
     params.update({'sign': sign})
-    rsp = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(params))
-    # check response is success
-    handle_response(rsp)
-    # 检查jv
-    # update exam
-    if rsp.json()['msg'] == '任务已完成！' or rsp.json()['msg'] == '需要选词！':
-        public_info.exam = 'complete'
-    # decrypt response
-    else:
-        public_info.exam = debase64(rsp.json()['data'], rsp.json()['jv'])
+    public_info.exam = post_once(requests.rqs2_session.post, basic_url + url, task=public_info,
+                                 parse=_read_exam, data=json.dumps(params))
 
 
 # 勾选所有单词 bug
-def select_all_word(word_info, task_id: int, ) -> None:
+def select_all_word(public_info, word_info) -> None:
+    task_id = public_info.task_id
     api.logger.info("勾选全部单词并提交")
     timestamp = create_timestamp()
-    url = f'{PublicInfo.task_type}/SubmitChoseWord'
+    url = f'{public_info.task_type}/SubmitChoseWord'
     # 取消键值对的空格(紧密排版)
     word_map = json.dumps(word_info, separators=(',', ':'))
     source_str = f'chose_err_item=2&task_id={task_id}&timestamp={timestamp}&version=2.6.1.231204&word_map={word_map}ajfajfamsnfaflfasakljdlalkflak'
@@ -175,9 +139,7 @@ def select_all_word(word_info, task_id: int, ) -> None:
     data = {"task_id": task_id, "word_map": word_info, "chose_err_item": 2,
             "timestamp": timestamp, "version": "2.6.1.231204", "sign": sign,
             "app_type": 1}
-    rsp = check_jv_and_retry_post(requests.rqs3_session.post, basic_url + url, data=json.dumps(data))
-    # 检查请求是否成功
-    handle_response(rsp)
+    post_once(requests.rqs3_session.post, basic_url + url, task=public_info, data=json.dumps(data))
 
 
 # class task
@@ -203,39 +165,34 @@ def get_class_task(public_info, page_count: int):
     }
     # "task_type": 2 是班级测试任务 1 是班级自学任务
     task = requests.class_task_request.post(url=basic_url + url, json=data)
-    # check response is success
-    handle_response(task)
-    # 转换成字典
-    task_dict = task.json()
-    # sava public_info
-    public_info.class_task.append(task_dict['data'])
-    # number of task
-    public_info.task_total_count = task_dict['data']['total']
+    page = decode_data(handle_response(task), '班级任务列表')
+    total, records = page.get('total'), page.get('records')
+    if type(total) is not int or total < 0 or not isinstance(records, list):
+        raise InvalidResponseError('班级任务列表的分页数据无效')
+    if not records and total > (page_count - 1) * data['page_size']:
+        raise InvalidResponseError('任务列表缺少当前页数据，请刷新列表')
+    public_info.class_task.append(page)
+    public_info.task_total_count = total
 
 
 # start
 
 def get_exam(public_info):
     api.logger.info("获取第一题")
-    url = f'{PublicInfo.task_type}/StartAnswer'
-    params = {'task_id': public_info.task_id or -1, 'task_type': PublicInfo.task_type_int,
+    url = f'{public_info.task_type}/StartAnswer'
+    params = {'task_id': public_info.task_id or -1, 'task_type': public_info.task_type_int,
               'opt_img_w': '684',
               'opt_font_size': '37', 'opt_font_c': '%23000000', 'it_img_w': '804', 'it_font_size': '42',
               'timestamp': create_timestamp(), 'version': '2.6.1.240122', 'app_type': '1'}
-    if PublicInfo.task_type_int == 2:
+    if public_info.task_type_int == 2:
         params.update({'release_id': public_info.release_id})
     else:
         params.update({'course_id': public_info.course_id})
-    rsp = check_jv_and_retry_get(requests.class_task_request.get, basic_url + url, params=params)
-    # {'task_id': 143960071, 'task_type': 1, 'topic_mode': 0, 'stem': {'content': 'trade', 'remark': None, 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'au_addr': None}, 'options': [{'content': 'verb 互相交换', 'remark': None, 'answer': None, 'answer_tag': 0, 'check_code': None, 'sub_options': None, 'ph_info': {'ph_en': 'treɪd', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'ph_us': 'treɪd', 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'group': '0'}}, {'content': 'noun 职业；手艺', 'remark': None, 'answer': None, 'answer_tag': 1, 'check_code': None, 'sub_options': None, 'ph_info': {'ph_en': 'treɪd', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'ph_us': 'treɪd', 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'group': '0'}}], 'sound_mark': 'treɪd', 'ph_en': 'treɪd', 'ph_us': 'treɪd', 'answer_num': 1, 'chance_num': 1, 'topic_done_num': 1, 'topic_total': 127, 'w_lens': [], 'w_len': 0, 'w_tip': '', 'tips': '', 'word_type': 1, 'enable_i': 2, 'enable_i_i': 2, 'enable_i_o': 2, 'topic_code': 'lFiAe5drW46DfnrEaJVol2hbXlrWqpianVhlZmGZlmKPvo+UkWOTZWdiYm9ubJuXamCVaGpnaGSUj2STZGhob2JybGuWnG5tjZRlZWuVcmxmYW9pZZSSZ2mebmZtcWRsZWiZaWdsZGaW', 'answer_state': 1, 'show_card_type': 1}
-    # 检查请求结果
-    handle_response(rsp)
-    if rsp.json().get('msg') == '任务已完成！' or rsp.json().get('msg') == '需要选词！':
-        public_info.exam = 'complete'
-        return
-    #  decrypt response
-    public_info.exam = debase64(rsp.json()['data'], rsp.json()['jv'])
-    api.logger.info("写入成功")
+    # 开始任务可能改变服务端状态，不走只读查词的重试逻辑。
+    check_cancelled(public_info)
+    rsp = requests.class_task_request.get(basic_url + url, params=params, allow_redirects=False)
+    check_cancelled(public_info)
+    public_info.exam = _read_exam(rsp)
 
 
 # next exam
@@ -244,7 +201,7 @@ def next_exam(public_info):
     min_time = public_info.spend_min_time * 500
     max_time = public_info.spend_max_time * 500
     api.logger.info("获取下一题")
-    url = f'{PublicInfo.task_type}/SubmitAnswerAndSave'
+    url = f'{public_info.task_type}/SubmitAnswerAndSave'
     params = {'it_font_size': 42,
               'it_img_w': 804,
               'opt_font_c': '#000000',
@@ -257,14 +214,8 @@ def next_exam(public_info):
     sign = encrypt_md5(
         "&".join([f'{key}={value}' for key, value in params.items()]) + 'ajfajfamsnfaflfasakljdlalkflak')  # 加密
     params.update({'sign': sign})
-    data = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(params))
-    # 检查请求是否成功
-    handle_response(data)
-    if data.json()['msg'] == '任务已完成！' or data.json()['msg'] == '需要选词！':
-        public_info.exam = 'complete'
-    # decrypt response
-    else:
-        public_info.exam = debase64(data.json()['data'], data.json()['jv'])
+    public_info.exam = post_once(requests.rqs2_session.post, basic_url + url, task=public_info,
+                                 parse=_read_exam, data=json.dumps(params))
 
 
 def check_is_self_built(func):
@@ -310,15 +261,12 @@ def query_word(public_info, word):
         public_info.word_query_result = cached
         api.logger.info(f"查询单词{word}(缓存命中)")
         return
-    time.sleep(random.uniform(0, 0.25))
+    task_wait(public_info, random.uniform(0, 0.25))
     api.logger.info(f"查询单词{word}")
     # query word in the unit
     url = f'Course/StudyWordInfo?course_id={public_info.course_id}&list_id={public_info.now_unit}&word={word}&timestamp={create_timestamp()}&version=2.6.1.231204&app_type=1'
-    word = check_jv_and_retry_get(requests.rqs_session.get, basic_url + url)
-    # 检查请求是否成功
-    handle_response(word)
-    # decrypt  response
-    public_info.word_query_result = debase64(word.json()['data'], word.json()['jv'])
+    body = check_jv_and_retry_get(requests.rqs_session.get, basic_url + url, task=public_info)
+    public_info.word_query_result = decode_data(body, '单词卡片')
     _remember_word(cache_key, public_info.word_query_result)
     save_cached_word(cache_key, public_info.word_query_result, limit=_WORD_CACHE_LIMIT)
     api.logger.info("查询单词成功")
@@ -375,15 +323,13 @@ def submit_result(public_info, option):
     topic_code = public_info.topic_code
     sign = encrypt_md5(
         f"answer={option}&timestamp={timestamp}&topic_code={topic_code}&version=2.6.1.231204ajfajfamsnfaflfasakljdlalkflak")
-    url = f"{PublicInfo.task_type}/VerifyAnswer"
+    url = f"{public_info.task_type}/VerifyAnswer"
     data = {"answer": option,
             "topic_code": topic_code,
             "timestamp": timestamp, "version": "2.6.1.231204", "sign": sign,
             "app_type": 1}
-    rsp = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(data))
-    # check request is success
-    handle_response(rsp)
-    result = debase64(rsp.json()['data'], rsp.json()['jv'])
+    result = post_once(requests.rqs2_session.post, basic_url + url, task=public_info,
+                       parse=_read_result, data=json.dumps(data))
     answer_result = result.get('answer_result')
     api.logger.info(f"答题判分: answer_result={answer_result} answer_corrects={result.get('answer_corrects')}")
     # 对错计数(进度条右侧统计)
@@ -452,14 +398,14 @@ def get_task_score(public_info):
             }
 
         response = requests.class_task_request.get(url, params=params)
-        if response.status_code == 200 and response.json().get('code') == 1:
-            data = response.json().get('data', {})
-            # 尝试从不同字段获取分数
-            score = data.get('score') or data.get('task_score') or data.get('grade')
-            if score is not None:
-                return float(score)
+        data = decode_data(handle_response(response), '任务分数')
+        for key in ('score', 'task_score', 'grade'):
+            if data.get(key) is not None:
+                return float(data[key])
         return None
-    except Exception as e:
+    except StopBatchError:
+        raise
+    except (ApiResponseError, requests.exceptions.RequestException, TypeError, ValueError) as e:
         api.logger.error(f"获取任务分数失败: {e}")
         return None
 

@@ -19,11 +19,9 @@ class QueryCacheTests(unittest.TestCase):
                                              return_value=Path(directory) / 'word_cache.sqlite3'))
         self.cache = {}
         self.stack.enter_context(patch.object(main_api, '_word_info_cache', self.cache))
-        self.response = Mock(json=lambda: {'data': 'encoded', 'jv': 'known'})
+        self.response = {'code': 1, 'data': {'means': []}}
         self.get = self.stack.enter_context(patch.object(
             main_api, 'check_jv_and_retry_get', return_value=self.response))
-        self.stack.enter_context(patch.object(main_api, 'handle_response'))
-        self.stack.enter_context(patch.object(main_api, 'debase64', return_value={'means': []}))
         self.stack.enter_context(patch.object(main_api.requests, 'rqs_session', SimpleNamespace(get=Mock())))
         self.stack.enter_context(patch.object(main_api.time, 'sleep'))
         self.info = SimpleNamespace(is_self_built=False, course_id='course', now_unit='unit')

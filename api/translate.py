@@ -1,5 +1,7 @@
 import requests
 
+from api.response import REQUEST_TIMEOUT
+
 
 def zh_en(public_info, zh: str) -> None:
     """
@@ -9,7 +11,8 @@ def zh_en(public_info, zh: str) -> None:
     :return:
     """
     rsp = requests.get(
-        f'https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=zh-CN&tl=en&q={zh}').json()
+        f'https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=zh-CN&tl=en&q={zh}',
+        timeout=REQUEST_TIMEOUT).json()
     print(f"{rsp[0][0][0]}")
     # public_info.zh_en = rsp[0][0][0]
 

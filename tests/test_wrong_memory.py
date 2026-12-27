@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 from answer_questions import answer_questions as answers
 from api import main_api
-from publicInfo.publicInfo import PublicInfo
 from util import wrong_memory
 
 
@@ -96,15 +95,13 @@ class MemoryTests(unittest.TestCase):
             info = question(17, 'question', ['wrong', 'correct'])
             info._self_learn_lib = enabled
             info.topic_code = 'current'
+            info.task_type = 'Test'
             info.right_count = info.wrong_count = 0
-            response = Mock(json=lambda: {'data': 'encoded', 'jv': 'known'})
+            response = Mock(json=lambda: {'code': 1, 'data': {
+                'answer_result': 2, 'answer_corrects': [1], 'topic_code': 'next'}})
+            session = SimpleNamespace(post=Mock(return_value=response))
             with self.subTest(enabled=enabled), \
-                    patch.object(PublicInfo, 'task_type', 'Test', create=True), \
-                    patch.object(main_api.requests, 'rqs2_session', SimpleNamespace(post=Mock())), \
-                    patch.object(main_api, 'check_jv_and_retry_post', return_value=response), \
-                    patch.object(main_api, 'handle_response'), \
-                    patch.object(main_api, 'debase64', return_value={
-                        'answer_result': 2, 'answer_corrects': [1], 'topic_code': 'next'}), \
+                    patch.object(main_api.requests, 'rqs2_session', session), \
                     patch.object(main_api, 'record_wrong_answer') as record:
                 main_api.submit_result(info, 0)
                 self.assertEqual(record.call_count, int(enabled))

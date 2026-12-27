@@ -43,10 +43,10 @@ class ErrorHandlingTests(unittest.TestCase):
                 main_api.handle_response(Mock(json=lambda: payload, text='synthetic response'))
 
     def test_unknown_encoding_exhaustion_is_a_service_error(self):
-        response = Mock(json=lambda: {'jv': 'unknown-encoding'})
-        for retry in [main_api.check_jv_and_retry_get, main_api.check_jv_and_retry_post]:
+        response = Mock(json=lambda: {'code': 1, 'jv': 'unknown-encoding'})
+        for retry, calls in [(main_api.check_jv_and_retry_get, 5), (main_api.post_once, 1)]:
             with self.subTest(retry=retry.__name__), patch.object(main_api.time, 'sleep'):
                 request = Mock(return_value=response)
                 with self.assertRaises(main_api.ApiResponseError):
                     retry(request, 'https://example.invalid')
-                self.assertEqual(request.call_count, 5)
+                self.assertEqual(request.call_count, calls)

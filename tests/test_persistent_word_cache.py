@@ -120,11 +120,9 @@ assert info.word_query_result == json.loads(sys.argv[2])
     def test_unwritable_cache_does_not_interrupt_query(self):
         self.path.parent.write_text('blocking directory creation', encoding='utf-8')
         info = SimpleNamespace(is_self_built=False, course_id='course', now_unit='unit')
-        response = Mock(json=lambda: {'data': 'encoded', 'jv': 'known'})
+        response = {'code': 1, 'data': self.result}
         with patch.object(main_api, '_word_info_cache', {}), \
                 patch.object(main_api, 'check_jv_and_retry_get', return_value=response), \
-                patch.object(main_api, 'handle_response'), \
-                patch.object(main_api, 'debase64', return_value=self.result), \
                 patch.object(main_api.requests, 'rqs_session', SimpleNamespace(get=Mock())), \
                 patch.object(main_api.time, 'sleep'):
             main_api.query_word(info, 'word')
@@ -133,12 +131,10 @@ assert info.word_query_result == json.loads(sys.argv[2])
     def test_same_unit_can_reuse_results_after_account_change(self):
         first = SimpleNamespace(is_self_built=False, course_id='course', now_unit='unit', token='account-a')
         second = SimpleNamespace(is_self_built=False, course_id='course', now_unit='unit', token='account-b')
-        response = Mock(json=lambda: {'data': 'encoded', 'jv': 'known'})
+        response = {'code': 1, 'data': self.result}
         cache = {}
         with patch.object(main_api, '_word_info_cache', cache), \
                 patch.object(main_api, 'check_jv_and_retry_get', return_value=response) as request, \
-                patch.object(main_api, 'handle_response'), \
-                patch.object(main_api, 'debase64', return_value=self.result), \
                 patch.object(main_api.requests, 'rqs_session', SimpleNamespace(get=Mock())), \
                 patch.object(main_api.time, 'sleep'):
             main_api.query_word(first, 'word')

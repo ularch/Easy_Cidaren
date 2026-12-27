@@ -1,8 +1,8 @@
+import logging
 import os
 import sys
 import subprocess
 import threading
-import time
 
 try:
     import winsound
@@ -15,11 +15,12 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtWidgets import QMainWindow, QApplication, QMessageBox
 
 import api.request_header as requests
-import view.setting, view.introduce, view.error
+import view.setting, view.introduce
 from api.login import verify_token
+from api.basic_api import get_self_study_tasks
 from api.main_api import get_class_task
 from util.basic_util import get_all_task, check_task_window, format_task_time
-from publicInfo.publicInfo import PublicInfo
+from log.log import set_log_token
 from api.geuuid import get_uuid
 
 
@@ -30,15 +31,24 @@ class UiMainWindow(QMainWindow):
         super(UiMainWindow, self).__init__()
         self.public_info = public_info
         self.root_path = root_path
-        self.main_logger = main_logger
+        self.main_logger = main_logger or logging.getLogger(__name__)
         self.task_worker_class = task_worker_class
         self.token = ''
         self.task_worker = None
         self._batch_mode = False
+        self._stopping = False
+        self._close_pending = False
+        self._outcome = None
+        self.update_thread = None
+        self.builtin_dialog = None
         self.setupUi(self)
         self._task_state_timer = QtCore.QTimer(self)
         self._task_state_timer.setInterval(30000)
         self._task_state_timer.timeout.connect(self._refresh_task_rows)
+        self._refresh_timer = QtCore.QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self.get_task_list)
+        self.set_ui_enabled(True)
 
     def setupUi(self, MainWindow):
         MainWindow.setObjectName("MainWindow")
@@ -82,20 +92,24 @@ class UiMainWindow(QMainWindow):
         self.label_6.setGeometry(QtCore.QRect(20, 140, 71, 16))
         self.label_6.setObjectName("label_6")
         self.formLayoutWidget = QtWidgets.QWidget(parent=self.centralwidget)
-        self.formLayoutWidget.setGeometry(QtCore.QRect(100, 140, 211, 22))
+        self.formLayoutWidget.setGeometry(QtCore.QRect(100, 140, 355, 22))
         self.formLayoutWidget.setObjectName("formLayoutWidget")
-        self.formLayout = QtWidgets.QFormLayout(self.formLayoutWidget)
-        self.formLayout.setContentsMargins(0, 0, 0, 0)
-        self.formLayout.setObjectName("formLayout")
+        self.task_type_layout = QtWidgets.QHBoxLayout(self.formLayoutWidget)
+        self.task_type_layout.setContentsMargins(0, 0, 0, 0)
+        self.task_type_layout.setSpacing(12)
         self.learn_task = QtWidgets.QRadioButton(parent=self.formLayoutWidget)
         self.learn_task.setObjectName("learn_task")
         self.learn_task.setChecked(True)
         self.learn_task.clicked.connect(self.get_task_list)
-        self.formLayout.setWidget(0, QtWidgets.QFormLayout.ItemRole.LabelRole, self.learn_task)
+        self.task_type_layout.addWidget(self.learn_task)
         self.test_task = QtWidgets.QRadioButton(parent=self.formLayoutWidget)
         self.test_task.setObjectName("test_task")
         self.test_task.clicked.connect(self.get_task_list)
-        self.formLayout.setWidget(0, QtWidgets.QFormLayout.ItemRole.FieldRole, self.test_task)
+        self.task_type_layout.addWidget(self.test_task)
+        self.self_study_task = QtWidgets.QRadioButton(parent=self.formLayoutWidget)
+        self.self_study_task.setObjectName("self_study_task")
+        self.self_study_task.clicked.connect(self.get_task_list)
+        self.task_type_layout.addWidget(self.self_study_task)
         self.task_list = QtWidgets.QTableWidget(parent=self.centralwidget)
         self.task_list.setGeometry(QtCore.QRect(20, 170, 436, 80))
         self.task_list.setObjectName("task_list")
@@ -277,6 +291,7 @@ class UiMainWindow(QMainWindow):
         self.label_6.setText(_translate("MainWindow", "待完成任务："))
         self.learn_task.setText(_translate("MainWindow", "班级自学任务"))
         self.test_task.setText(_translate("MainWindow", "班级测试任务"))
+        self.self_study_task.setText(_translate("MainWindow", "自学任务"))
         self.start_task.setText(_translate("MainWindow", "开始任务"))
         self.stop_task.setText(_translate("MainWindow", "中止任务"))
         self.follow_output.setText(_translate("MainWindow", "随新消息滚动"))
@@ -304,117 +319,137 @@ class UiMainWindow(QMainWindow):
             scrollbar = self.output_info.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
-    def token_login(self):
-        """
-        登录
-        :return:
-        """
-        # 外层兜底: Qt 槽函数里逃出的异常会触发 qFatal, 进程直接消失且不给用户任何提示
-        try:
-            self._token_login_impl()
-        except Exception as e:
-            if self.main_logger:
-                self.main_logger.error(f"登录过程发生未预期异常: {e}", exc_info=True)
-            self.warn_info.setStyleSheet("color: red;")
-            self.warn_info.setText(f"登录失败！发生未预期错误：{e}")
-            QMessageBox.warning(
-                self, "登录失败",
-                f"登录过程中发生未预期错误：\n{e}\n\n详细信息已写入日志，"
-                "请通过「帮助->导出日志」反馈给作者。")
+    def _clear_task_list(self):
+        self._refresh_timer.stop()
+        self._task_state_timer.stop()
+        self.task_list.setRowCount(0)
+        self.public_info.clear_task_list()
+        self.start_task.setEnabled(False)
+        self.batch_start.setEnabled(False)
 
-    def _token_login_impl(self):
-        self.warn_info.setText("")
-        input_text = self.token_input.text()
-        if '\n' in input_text:
-            self.token = input_text.split('\n')[0].strip()
-        else:
-            self.token = input_text.strip()
-        if self.token == '':
-            self.warn_info.setStyleSheet("color: red;")
+    def _clear_account(self):
+        self._clear_task_list()
+        self.token = ''
+        self.output = UiMainWindow.output
+        self.output_info.setPlainText(self.output)
+        self.user_info.setText("未获取")
+        self.public_info.course_id = ''
+        self.public_info.reset_counts()
+        self._clear_progress()
+        requests.clear_token()
+
+    def token_login(self):
+        if self.task_worker is not None or self._close_pending:
+            return
+        # 重新登录从未登录状态开始。任何失败均不能遗留上一账号的列表或会话。
+        self._clear_account()
+        self.warn_info.setStyleSheet("color: red;")
+        candidate = self.token_input.text().split('\n', 1)[0].strip()
+        if not candidate:
             self.warn_info.setText("登录失败！请输入token！")
             return
-        result = verify_token(self.token)
-        self.warn_info.setStyleSheet("color: red;")
-        if result == 1:
-            self.warn_info.setText("登录失败！token已过期，请重新获取！")
-        elif result == 2:
-            self.warn_info.setText("登录失败！HTTP请求错误！")
-        elif result == 3:
-            self.warn_info.setText("登录失败！请检查网络连接！")
-        elif result == 4:
-            self.warn_info.setText("登录失败！响应内容不是有效的JSON格式！")
-        elif result == 5:
-            self.warn_info.setText("登录失败！请检查token获取软件是否关闭！")
-        elif result == 6:
-            self.warn_info.setText("登录失败！请检查或关闭代理软件！")
-        elif result == 7:
-            self.warn_info.setText("登录失败！请检查网络连接！")
-        elif result == 8:
-            self.warn_info.setText("登录失败！需在词达人App或微信中完成安全验证后重试！")
-        elif result == 9:
-            self.warn_info.setText("登录失败！登录接口返回格式已变更，请更新到最新版本或反馈给作者！")
-        else:
-            data = result.get('data') if isinstance(result, dict) else {}
-            user_info = data.get('user_info') if isinstance(data, dict) else {}
-            if not isinstance(user_info, dict):
-                user_info = {}
-            student_name = user_info.get('student_name', '')
-            student_code = user_info.get('student_code', '')
-            school_name = user_info.get('school_name', '')
-            class_name = user_info.get('class_name', '')
+        self.set_ui_enabled(False)
+        try:
+            set_log_token(candidate)
+            result = verify_token(candidate)
+            if isinstance(result, int):
+                reasons = {
+                    1: "token已过期，请重新获取！",
+                    2: "HTTP请求错误！",
+                    3: "请检查网络连接！",
+                    4: "响应内容不是有效的JSON格式！",
+                    5: "请检查token获取软件是否关闭！",
+                    6: "请检查或关闭代理软件！",
+                    7: "请检查网络连接！",
+                    8: "需在词达人App或微信中完成安全验证后重试！",
+                    9: "登录接口返回格式已变更，请更新到最新版本或反馈给作者！",
+                }
+                self.warn_info.setText("登录失败！" + reasons.get(result, "无法确认登录状态"))
+                return
+            user = result['data']['user_info']
+            details = " ".join(str(user.get(key) or '') for key in
+                               ('student_name', 'student_code', 'school_name', 'class_name'))
+            requests.set_token(candidate)
+            self.token = candidate
+            self.public_info.course_id = user.get('course_id') or ''
+            self.user_info.setText(details)
             self.warn_info.setStyleSheet("color: green;")
             self.warn_info.setText("登录成功！")
             self.update_output_info("登录成功！")
-            self.user_info.setText(f"{student_name} {student_code} {school_name} {class_name}")
-            self.update_output_info("用户信息获取成功！")
-            requests.set_token(self.token)
-            self.get_task_list()
+        except Exception as exc:
+            self.main_logger.error("登录过程发生未预期异常", exc_info=True)
+            self._clear_account()
+            self.warn_info.setText(f"登录失败！发生未预期错误（{type(exc).__name__}）")
+            QMessageBox.warning(self, "登录失败", self.warn_info.text())
+            return
+        finally:
+            set_log_token(self.token)
+            self.set_ui_enabled(True)
+        self.get_task_list()
+
+    def _fetch_task_list(self):
+        info = self.public_info
+        if self.self_study_task.isChecked():
+            self.update_output_info("开始获取：自学任务")
+            get_self_study_tasks(info)
+        else:
+            info._task_choices = 1 if self.learn_task.isChecked() else 2
+            self.update_output_info("开始获取：班级学习任务" if info._task_choices == 1 else "开始获取：班级测试任务")
+            get_class_task(info, 1)
+            # 用第一页的总数确定上限，防止翻页过程中总数变化造成无休止的请求。
+            for page in range(2, (info.task_total_count + 9) // 10 + 1):
+                if info.task_total_count <= (page - 1) * 10:
+                    break
+                get_class_task(info, page)
+            get_all_task(info)
+
+        # 先验证整批数据，再展示和启用任务操作。课程级字段只在自学条目缺失时补充。
+        tasks = []
+        for raw in info.task_list:
+            if not isinstance(raw, dict) or not isinstance(raw.get('task_name'), str) or not raw['task_name'].strip():
+                raise ValueError("任务数据缺少有效的任务名称")
+            task = dict(raw)
+            task['progress'] = task.get('progress') or 0
+            if not isinstance(task['progress'], (int, float)):
+                raise ValueError("任务进度格式错误")
+            if self.self_study_task.isChecked():
+                course = info.self_study_course
+                task['task_type'] = 3
+                task['course_id'] = task.get('course_id') or course.get('course_id') or info.course_id
+                if course.get('free') is not None:
+                    task.setdefault('free', course['free'])
+                if not task.get('list_id'):
+                    raise ValueError("自学任务缺少单元信息")
+            elif any(task.get(key) is None for key in ('task_id', 'task_type', 'release_id')):
+                raise ValueError("班级任务缺少任务信息")
+            if not task.get('course_id'):
+                raise ValueError("任务缺少课程信息")
+            tasks.append(task)
+        return tasks
 
     def get_task_list(self):
-        """
-        获取任务列表
-        :return:
-        """
-        self.task_list.setRowCount(0)
-        if not self.user_info.text() == "未获取":
-            if self.learn_task.isChecked():
-                self.public_info._task_choices = 1
-                self.update_output_info("开始获取：班级学习任务")
-                self.main_logger.info("开始获取：班级学习任务")
-            elif self.test_task.isChecked():
-                self.public_info._task_choices = 2
-                self.update_output_info("开始获取：班级测试任务")
-                self.main_logger.info("开始获取：班级测试任务")
-            self.public_info.class_task = []
-            PublicInfo.task_type = 'ClassTask'
-            PublicInfo.task_type_int = 2
-            try:
-                now_page = 1
-                get_class_task(self.public_info, now_page)
-                while self.public_info.task_total_count > now_page * 10:
-                    now_page += 1
-                    get_class_task(self.public_info, now_page)
-                get_all_task(self.public_info)
-            except Exception as e:
-                # 网络请求失败(如服务端 11003 风控)时提示而非崩溃闪退
-                self.main_logger.error(f"获取任务列表失败: {e}")
-                self.update_output_info(f"获取任务列表失败: {e}")
-                QtWidgets.QMessageBox.warning(self, "获取任务列表失败", str(e))
-                return
-            if not self.public_info.task_list == []:
-                task_names = [task['task_name'] for task in self.public_info.task_list]
-                self.main_logger.info(f'{task_names}')
-                for task in self.public_info.task_list:
-                    row = self.task_list.rowCount()
-                    self.task_list.insertRow(row)
-                    self._build_task_row(row, task)
-                    self._apply_task_row_state(row, task)
-                self.update_output_info("获取成功！")
-                # 启动定时刷新: 未开始的任务到点后自动点亮(不重新请求接口)
-                if not self._task_state_timer.isActive():
-                    self._task_state_timer.start()
-            else:
-                self.update_output_info("获取失败！没有任务！")
+        if self.task_worker is not None or self._close_pending:
+            return
+        self._clear_task_list()
+        if not self.token:
+            return
+        try:
+            tasks = self._fetch_task_list()
+            for row, task in enumerate(tasks):
+                self.task_list.insertRow(row)
+                self._build_task_row(row, task)
+                self._apply_task_row_state(row, task)
+            self.public_info.task_list = tasks
+            if tasks:
+                self._task_state_timer.start()
+            self.update_output_info("获取成功！" if tasks else "没有任务！")
+        except Exception as exc:
+            self._clear_task_list()
+            self.main_logger.error(f"获取任务列表失败: {exc}")
+            self.update_output_info(f"获取任务列表失败: {exc}")
+            QMessageBox.warning(self, "获取任务列表失败", str(exc))
+        finally:
+            self.set_ui_enabled(True)
 
     def _build_task_row(self, row, task):
         """建立任务行的控件骨架: 单选框 + 禁用态灰点(默认隐藏), 可用性由 _apply_task_row_state 决定"""
@@ -444,6 +479,13 @@ class UiMainWindow(QMainWindow):
 
         self.task_list.setCellWidget(row, 0, radio_container)
 
+    @staticmethod
+    def _task_block_reason(task):
+        """任务不可执行原因: 课程未激活优先, 其余交给时间窗预检; None=可执行"""
+        if task.get('free', 1) != 1:
+            return '课程未激活，请先在词达人 App/微信中激活本教材'
+        return check_task_window(task)
+
     def _apply_task_row_state(self, row, task):
         """
         按当前时间重算本行可用性: 未开放/已过期/已完成 -> 移除单选框、显示灰点、整行置灰
@@ -451,7 +493,7 @@ class UiMainWindow(QMainWindow):
         """
         progress = task.get('progress', 0) or 0
         done = self.test_task.isChecked() and progress >= 100
-        reason = '已完成的测试任务不可重试' if done else check_task_window(task)
+        reason = '已完成的测试任务不可重试' if done else self._task_block_reason(task)
         disabled = bool(reason)
 
         radio_container = self.task_list.cellWidget(row, 0)
@@ -505,7 +547,7 @@ class UiMainWindow(QMainWindow):
 
     def _refresh_task_rows(self):
         """定时重算每行可用性: 未开始的任务到点后自动点亮"""
-        if self.task_worker is not None and self.task_worker.isRunning():
+        if self.task_worker is not None:
             return
         for row in range(self.task_list.rowCount()):
             item = self.task_list.item(row, 1)
@@ -535,7 +577,7 @@ class UiMainWindow(QMainWindow):
             task = item.data(QtCore.Qt.ItemDataRole.UserRole)
             if self.test_task.isChecked() and task and task.get('progress', 0) >= 100:
                 return
-            reason = check_task_window(task) if isinstance(task, dict) else None
+            reason = self._task_block_reason(task) if isinstance(task, dict) else None
             if reason:
                 self.update_output_info(f"{task.get('task_name')} {reason}，暂不可选")
                 return
@@ -548,10 +590,14 @@ class UiMainWindow(QMainWindow):
             self.main_logger.error(f"选择任务行失败: {e}")
 
     def start(self):
+        if self.task_worker is not None or self._close_pending or not self.token:
+            return
         try:
             current_item = self.task_list.currentItem()
-            if not self.public_info.task_list == [] and not self.public_info.class_task == [] and current_item:
-                if self.learn_task.isChecked():
+            if self.public_info.task_list and current_item:
+                if self.self_study_task.isChecked():
+                    self.main_logger.info("开始自学任务")
+                elif self.learn_task.isChecked():
                     self.main_logger.info("开始班级学习任务")
                 else:
                     self.main_logger.info("开始班级测试任务")
@@ -562,33 +608,18 @@ class UiMainWindow(QMainWindow):
                     return
                 task_name = task_info['task_name']
                 # 未开放/已过期的任务不允许开始(界面已置灰, 这里再兜一层)
-                reason = check_task_window(task_info)
+                reason = self._task_block_reason(task_info)
                 if reason:
                     self.update_output_info(f"{task_name} {reason}，无法开始")
                     QMessageBox.warning(self, "任务不可开始", f"{task_name}\n{reason}")
                     return
-                self.public_info._task_name = task_name
-                self.public_info.class_task = [task_info]
                 self.update_output_info(f"开始任务{task_name}")
                 reply = QMessageBox.question(self, f"开始任务{task_name}",
                                              f"确认开始任务{task_name}吗？\n任务开始后，主页面将无法操作，可点击“中止任务”按钮手动中止任务\n系统将在后台自动执行刷题\n运行期间请勿关闭程序窗口",
                                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                              QMessageBox.StandardButton.Yes)
                 if reply == QMessageBox.StandardButton.Yes:
-                    task_info = self.public_info.class_task[0]
-                    self.public_info.is_self_built = False
-                    self._batch_mode = False
-                    # 开启新任务周期: 清空上一轮对错/跳过计数
-                    self.public_info.right_count = 0
-                    self.public_info.wrong_count = 0
-                    self.public_info.skip_count = 0
-                    self.set_ui_enabled(False)
-                    self.task_worker = self.task_worker_class([task_info], batch_mode=False)
-                    self.task_worker.task_finished.connect(self.on_task_finished)
-                    self.task_worker.task_error.connect(self.on_task_error)
-                    self.task_worker.task_progress.connect(self.update_progress)
-                    self.task_worker.task_notice.connect(self.on_task_notice)
-                    self.task_worker.start()
+                    self._start_worker([task_info], batch=False)
                     self.update_output_info("任务已在后台开始执行...")
             else:
                 self.update_output_info("没有可执行的任务")
@@ -599,14 +630,16 @@ class UiMainWindow(QMainWindow):
     def start_batch(self):
         """一键刷题：按顺序自动执行列表中所有未完成的任务"""
         try:
-            if self.user_info.text() == "未获取":
+            if self.task_worker is not None or self._close_pending:
+                return
+            if not self.token:
                 self.update_output_info("请先登录后再使用一键刷题")
                 return
             runnable, pending = [], []
             for t in self.public_info.task_list:
                 if t.get('progress', 0) >= 100:
                     continue
-                reason = check_task_window(t)
+                reason = self._task_block_reason(t)
                 if reason:
                     pending.append((t.get('task_name'), reason))
                 else:
@@ -634,24 +667,43 @@ class UiMainWindow(QMainWindow):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
-            self.public_info.is_self_built = False
-            self._batch_mode = True
-            # 开启新一轮一键刷题: 清空上一轮对错/跳过计数
-            self.public_info.right_count = 0
-            self.public_info.wrong_count = 0
-            self.public_info.skip_count = 0
-            self.set_ui_enabled(False)
-            self.task_worker = self.task_worker_class(tasks, batch_mode=True)
-            self.task_worker.task_finished.connect(self.on_task_finished)
-            self.task_worker.task_error.connect(self.on_task_error)
-            self.task_worker.task_progress.connect(self.update_progress)
-            self.task_worker.task_notice.connect(self.on_task_notice)
-            self.task_worker.batch_finished.connect(self.on_batch_finished)
-            self.task_worker.start()
+            self._start_worker(tasks, batch=True)
             self.update_output_info(f"开始一键刷题：共 {len(tasks)} 个任务")
         except Exception as e:
             self.main_logger.error(f"一键刷题启动失败: {e}")
             self.update_output_info(f"运行出错，错误信息：{e}")
+
+    def _start_worker(self, tasks, *, batch):
+        if self.task_worker is not None or self._close_pending or not self.token:
+            return
+        self._refresh_timer.stop()
+        self._batch_mode = batch
+        self._outcome = None
+        self._stopping = False
+        self.public_info.reset_counts()
+        self._clear_progress()
+        worker = self.task_worker_class(tasks, batch_mode=batch, context=self.public_info)
+        worker.task_finished.connect(self.on_task_finished)
+        worker.task_error.connect(self.on_task_error)
+        worker.task_progress.connect(self.update_progress)
+        worker.task_notice.connect(self.on_task_notice)
+        worker.batch_finished.connect(self.on_batch_finished)
+        worker.finished.connect(self._on_worker_finished)
+        self.task_worker = worker
+        self.set_ui_enabled(False)
+        try:
+            worker.start()
+        except Exception:
+            self.task_worker = None
+            worker.deleteLater()
+            self.set_ui_enabled(True)
+            raise
+
+    def _clear_progress(self):
+        self.progress_bar.setValue(0)
+        for label in (self.progress_label, self.progress_task_label, self.progress_right_label,
+                      self.progress_wrong_label, self.progress_skip_label):
+            label.clear()
 
     def update_progress(self, progress_text):
         """
@@ -660,7 +712,7 @@ class UiMainWindow(QMainWindow):
         :return:
         """
         # 先按 | 切分(避免 index/total 段中的 / 破坏 done/total 解析)
-        segments = progress_text.split('|')
+        segments = progress_text.split('|', 5)
         dt = segments[0].split('/')
         if len(dt) == 2:
             try:
@@ -680,92 +732,66 @@ class UiMainWindow(QMainWindow):
                 pass
 
     def on_task_finished(self, message):
-        """
-        任务完成
-        :param message:
-        :return:
-        """
-        self.main_logger.info(f'{message}')
+        # 业务完成信号可能早于 run() 返回。这里只记录结果，不释放线程或恢复操作。
+        self.main_logger.info(message)
         if self._batch_mode:
-            # 批量模式：不弹窗，输出信息并刷新任务列表，自动继续下一个任务
             self.update_output_info(message)
-            self.progress_bar.setValue(0)
-            self.progress_label.setText("")
-            self.progress_task_label.setText("")
-            self.progress_right_label.setText("")
-            self.progress_wrong_label.setText("")
-            self.progress_skip_label.setText("")
-            self.get_task_list()
-            return
-        self.set_ui_enabled(True)
-        self.progress_bar.setValue(self.progress_bar.maximum())
-        music_thread = threading.Thread(target=self.play_music)
-        music_thread.start()
-        QtWidgets.QMessageBox.information(self, "任务完成！", message)
-        task_name = self.public_info.class_task[0]['task_name']
-        self.update_output_info(f"{task_name}运行完成")
-        self.update_output_info(message)
-        # 自动刷新任务列表，显示最新进度和得分
-        time.sleep(1)
-        self.get_task_list()
-        if self.task_worker:
-            self.task_worker.deleteLater()
-            self.task_worker = None
+            self._clear_progress()
+        else:
+            self._outcome = ('success', message)
 
     def on_batch_finished(self, summary):
-        """
-        一键刷题全部任务执行结束
-        :param summary:
-        :return:
-        """
-        self._batch_mode = False
-        self.set_ui_enabled(True)
-        self.progress_bar.setValue(0)
-        self.progress_label.setText("")
-        self.progress_right_label.setText("")
-        self.progress_wrong_label.setText("")
-        self.progress_skip_label.setText("")
-        self.main_logger.info(summary)
-        self.update_output_info(summary)
-        music_thread = threading.Thread(target=self.play_music)
-        music_thread.start()
-        QtWidgets.QMessageBox.information(self, "一键刷题完成", summary)
-        # 等服务端进度落库后再刷新
-        time.sleep(1)
-        self.get_task_list()
-        if self.task_worker:
-            self.task_worker.deleteLater()
-            self.task_worker = None
+        incomplete = getattr(self.task_worker, 'batch_incomplete', False)
+        self._outcome = ('incomplete' if incomplete else 'batch', summary)
 
     def on_task_notice(self, message):
-        """
-        任务执行中的提示信息
-        :param message:
-        :return:
-        """
         self.main_logger.info(message)
         self.update_output_info(message)
 
     def on_task_error(self, error_message):
-        """
-        任务出错
-        :param error_message:
-        :return:
-        """
-        self._batch_mode = False
+        self._outcome = ('error', error_message)
+
+    @QtCore.pyqtSlot()
+    def _on_worker_finished(self):
+        worker = self.sender()
+        if worker is not self.task_worker or worker is None:
+            return
+        worker.deleteLater()
+        self.task_worker = None
+        stopped = self._stopping
+        self._stopping = self._batch_mode = False
+        outcome = self._outcome
+        self._outcome = None
+        self._clear_progress()
+        if self._close_pending:
+            self.close()
+            return
+
+        # 已执行的任务可能改变服务端进度，刷新前旧列表不可再次提交。
+        self._clear_task_list()
         self.set_ui_enabled(True)
-        self.progress_bar.setValue(0)
-        self.progress_label.setText("")
-        self.progress_right_label.setText("")
-        self.progress_wrong_label.setText("")
-        self.progress_skip_label.setText("")
-        self.main_logger.error(f"运行出错，错误信息：{error_message}")
-        self.update_output_info(f"运行出错，错误信息：{error_message}")
-        error = view.error.Ui_Form()
-        error.exec()
-        if self.task_worker:
-            self.task_worker.deleteLater()
-            self.task_worker = None
+        if stopped:
+            self.update_output_info("任务已停止")
+            QMessageBox.information(self, "任务停止", "任务已停止")
+        elif outcome is None or outcome[0] == 'error':
+            message = outcome[1] if outcome else "任务线程意外退出"
+            self.main_logger.error(message)
+            self.update_output_info(message)
+            QMessageBox.warning(self, "任务已停止", message + "\n处理后可点击任务类型刷新列表。")
+            # 验证、登录失效或提交未确认时不要自动触发后续请求。
+            return
+        elif outcome[0] == 'incomplete':
+            self.update_output_info(outcome[1])
+            QMessageBox.warning(self, "本批任务未全部完成", outcome[1])
+        else:
+            kind, message = outcome
+            self.update_output_info(message)
+            if self.public_info.play_music:
+                threading.Thread(target=self.play_music, daemon=True).start()
+            title = "一键刷题完成" if kind == 'batch' else "任务完成！"
+            QMessageBox.information(self, title, message)
+        if self.token and not self._close_pending:
+            self._refresh_timer.start(1000)
 
     def open_settings(self, m):
         """
@@ -844,6 +870,8 @@ class UiMainWindow(QMainWindow):
         打开获取 token 界面
         :return:
         """
+        if self.task_worker is not None or self._close_pending:
+            return
         if sys.platform != 'win32':
             QMessageBox.information(
                 self,
@@ -862,6 +890,8 @@ class UiMainWindow(QMainWindow):
         打开内置 token 获取功能
         :return:
         """
+        if self.task_worker is not None or self._close_pending or self.builtin_dialog is not None:
+            return
         self.main_logger.info("点击打开内置 Token 获取窗口")
         try:
             from view.builtin_token import BuiltinTokenDialog
@@ -878,6 +908,12 @@ class UiMainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "错误", f"打开内置 token 获取功能失败：{e}")
             self.main_logger.error(f"打开内置 token 获取功能失败: {e}", exc_info=True)
+        finally:
+            if self.builtin_dialog is not None:
+                self.builtin_dialog.deleteLater()
+                self.builtin_dialog = None
+            if self._close_pending:
+                QtCore.QTimer.singleShot(0, self.close)
 
     def on_builtin_token_captured(self, token):
         """
@@ -885,6 +921,8 @@ class UiMainWindow(QMainWindow):
         :param token:
         :return:
         """
+        if self.task_worker is not None or self._close_pending:
+            return
         if token:
             self.token_input.setText(token)
             self.update_output_info("Token 已自动填充到输入框")
@@ -900,46 +938,50 @@ class UiMainWindow(QMainWindow):
                 self.token_login()
 
     def set_ui_enabled(self, enabled):
-        self.token_input.setEnabled(enabled)
-        self.login.setEnabled(enabled)
-        self.learn_task.setEnabled(enabled)
-        self.test_task.setEnabled(enabled)
-        self.task_list.setEnabled(enabled)
-        self.start_task.setEnabled(enabled)
-        self.batch_start.setEnabled(enabled)
-        self.menu.setEnabled(enabled)
-        self.menu_2.setEnabled(enabled)
-        if not enabled:
-            self.stop_task.setEnabled(True)
+        enabled = enabled and self.task_worker is None and not self._close_pending
+        for widget in (self.token_input, self.login, self.btn_get_token, self.learn_task, self.test_task,
+                       self.self_study_task, self.task_list, self.menu, self.menu_2):
+            widget.setEnabled(enabled)
+        can_start = enabled and bool(self.token and self.public_info.task_list)
+        self.start_task.setEnabled(can_start)
+        self.batch_start.setEnabled(can_start)
+        self.stop_task.setEnabled(self.task_worker is not None and not self._stopping)
+
+    def _request_stop(self):
+        if self.task_worker is None or self._stopping:
+            return
+        self._stopping = True
+        self.stop_task.setEnabled(False)
+        self.task_worker.stop()
+        self.update_output_info("正在中止任务，等待当前操作退出…")
 
     def stop_current_task(self):
-        """
-        停止当前任务
-        :return:
-        """
-        if self.task_worker and self.task_worker.isRunning():
-            reply = QMessageBox.question(
-                self,
-                "确认停止",
-                "确定要停止当前任务吗？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                self.task_worker.stop()
-                self.task_worker.quit()
-                self.task_worker.wait()
-                self._batch_mode = False
-                self.set_ui_enabled(True)
-                self.progress_bar.setValue(0)
-                self.progress_label.setText("")
-                self.progress_right_label.setText("")
-                self.progress_wrong_label.setText("")
-                self.progress_skip_label.setText("")
-                self.update_output_info("任务已手动停止")
-                QMessageBox.information(self, "任务停止", "任务已安全停止")
-                self.task_worker.deleteLater()
-                self.task_worker = None
-                self.main_logger.info("任务已手动停止")
-        else:
+        worker = self.task_worker
+        if worker is None or self._stopping:
             return
+        reply = QMessageBox.question(
+            self, "确认停止", "确定要停止当前任务吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        # 模态对话框期间任务也可能已结束。
+        if reply == QMessageBox.StandardButton.Yes and self.task_worker is worker:
+            self._request_stop()
+
+    def on_update_finished(self):
+        self.update_thread = None
+        if self._close_pending and self.task_worker is None:
+            self.close()
+
+    def closeEvent(self, event):
+        self._close_pending = True
+        self._refresh_timer.stop()
+        self._task_state_timer.stop()
+        if self.task_worker is not None or self.update_thread is not None or self.builtin_dialog is not None:
+            event.ignore()
+            self.set_ui_enabled(False)
+            self._request_stop()
+            if self.builtin_dialog is not None:
+                self.builtin_dialog.reject()
+            self.setWindowTitle("正在关闭，等待后台操作退出…")
+            return
+        super().closeEvent(event)

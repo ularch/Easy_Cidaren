@@ -2,7 +2,7 @@ import time
 from datetime import datetime
 
 from log.log import Log
-from decryptencrypt.debase64 import debase64
+from api.response import decode_data
 
 basic_util = Log("basic_util")
 
@@ -89,7 +89,7 @@ def extract_book_word(public_info):
 
 # 在单元中查找单词
 def query_word_unit(public_info):
-    public_info.get_word_list_result = debase64(public_info.get_word_list_result['data'], public_info.get_word_list_result['jv'])
+    public_info.get_word_list_result = decode_data(public_info.get_word_list_result, '自建任务词表')
     all_unit = {}
     # 创建所有单元字典
     for unit in public_info.all_unit_name:
