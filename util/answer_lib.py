@@ -1,35 +1,39 @@
-import json
-import os
 import threading
+from pathlib import Path
 
 from log.log import Log
+from util.storage import atomic_write_json, data_path, read_object
 
 answer_lib_logger = Log('answer_lib')
 
 LIB_FILE = 'answer_lib.json'
-_lock = threading.Lock()
+WORD_KEY = '_word_answers'
+_lock = threading.RLock()
 _lib = None
 
 
 def _lib_path():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(root, 'config', LIB_FILE)
+    return data_path(Path(__file__).resolve().parents[1], LIB_FILE)
+
+
+def _read_library():
+    legacy = Path(__file__).resolve().parents[1] / 'config' / LIB_FILE
+    data = read_object(_lib_path(), legacy)
+    if not isinstance(data.get(WORD_KEY, {}), dict):
+        raise ValueError('单词答案格式错误')
+    return data
 
 
 def load_lib(force=False):
     global _lib
-    if _lib is None or force:
-        path = _lib_path()
-        if os.path.exists(path):
+    with _lock:
+        if _lib is None or force:
             try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    _lib = json.load(f)
-            except Exception as e:
-                answer_lib_logger.error(f"加载答案库失败: {e}")
+                _lib = _read_library()
+            except (ValueError, OSError) as exc:
+                answer_lib_logger.error(f"加载答案库失败: {exc}")
                 _lib = {}
-        else:
-            _lib = {}
-    return _lib
+        return _lib
 
 
 def lookup(word_zh):
@@ -39,9 +43,6 @@ def lookup(word_zh):
     if not answers:
         return None
     return answers if isinstance(answers, list) else [answers]
-
-
-WORD_KEY = '_word_answers'
 
 
 def lookup_word(word_zh):
@@ -54,58 +55,38 @@ def lookup_word(word_zh):
     return answers if isinstance(answers, list) else [answers]
 
 
-def add_word_answer(word_zh, words):
-    if not word_zh or not words:
+def _add(word_zh, values, *, words):
+    global _lib
+    if not word_zh or not values:
         return
-    word_answers = [w for w in words if isinstance(w, str) and w]
-    if not word_answers:
+    if isinstance(values, str):
+        values = [values]
+    additions = [v for v in values if isinstance(v, str) and v]
+    if not additions:
         return
     with _lock:
-        lib = load_lib()
-        word_map = lib.get(WORD_KEY, {})
-        if not isinstance(word_map, dict):
-            word_map = {}
-        old = word_map.get(word_zh, [])
-        if not isinstance(old, list):
-            old = [old]
-        added = False
-        for w in word_answers:
-            if w not in old:
-                old.append(w)
-                added = True
-        if added:
-            word_map[word_zh] = old
-            lib[WORD_KEY] = word_map
-        else:
-            return
         try:
-            with open(_lib_path(), 'w', encoding='utf-8') as f:
-                json.dump(lib, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            answer_lib_logger.error(f"保存答案库失败: {e}")
+            # 从最后一次成功保存的文件生成新快照。写入失败时缓存保持不变，允许重试。
+            candidate = _read_library()
+            entries = candidate.setdefault(WORD_KEY, {}) if words else candidate
+            previous = entries.get(word_zh, [])
+            if not isinstance(previous, list):
+                previous = [previous]
+            updated = list(previous)
+            for item in additions:
+                if item not in updated:
+                    updated.append(item)
+            if updated != previous:
+                entries[word_zh] = updated
+                atomic_write_json(_lib_path(), candidate)
+            _lib = candidate
+        except (OSError, ValueError, TypeError) as exc:
+            answer_lib_logger.error(f"保存答案库失败: {exc}")
+
+
+def add_word_answer(word_zh, words):
+    _add(word_zh, words, words=True)
 
 
 def add_answer(word_zh, corrects):
-    if not word_zh or not corrects:
-        return
-    answers = [c for c in corrects if isinstance(c, str) and c]
-    if not answers:
-        return
-    with _lock:
-        lib = load_lib()
-        old = lib.get(word_zh, [])
-        if not isinstance(old, list):
-            old = [old]
-        added = False
-        for a in answers:
-            if a not in old:
-                old.append(a)
-                added = True
-        if not added:
-            return
-        lib[word_zh] = old
-        try:
-            with open(_lib_path(), 'w', encoding='utf-8') as f:
-                json.dump(lib, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            answer_lib_logger.error(f"保存答案库失败: {e}")
+    _add(word_zh, corrects, words=False)

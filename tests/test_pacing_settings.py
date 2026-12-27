@@ -70,7 +70,7 @@ class ConfigTests(unittest.TestCase):
                 info.input_info(low, high, 5, 15, True, 'gzip')
                 restored = PublicInfo(self.folder.name)
                 self.assertEqual((restored.min_time, restored.max_time), expected)
-                stored = json.loads(self.path.read_text(encoding='utf-8'))
+                stored = json.loads((Path(self.folder.name) / 'runtime/config/config.json').read_text(encoding='utf-8'))
                 self.assertEqual((stored['min_time'], stored['max_time']), expected)
 
     def test_settings_inputs_enforce_one_second_and_can_save(self):

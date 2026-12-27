@@ -88,7 +88,11 @@ class Ui_Form(QDialog):
         self.accept()
 
     def ignore(self):
-        self.public_info.ignore_version(self._new_version)
+        try:
+            self.public_info.ignore_version(self._new_version)
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "保存失败", f"未能保存设置。{exc}")
+            return
         self.accept()
 
 if __name__ == '__main__':

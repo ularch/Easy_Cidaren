@@ -150,7 +150,7 @@ assert info.word_query_result == json.loads(sys.argv[2])
 
 class CacheLocationTests(unittest.TestCase):
     def test_cache_location_is_independent_of_working_directory(self):
-        expected = Path(word_cache.__file__).resolve().parent.parent / 'config/word_cache.sqlite3'
+        expected = Path(word_cache.__file__).resolve().parent.parent / 'runtime/config/word_cache.sqlite3'
         with patch.object(Path, 'cwd', return_value=Path('/unrelated')):
             self.assertEqual(word_cache._cache_path(), expected)
 
@@ -169,7 +169,7 @@ class CacheLocationTests(unittest.TestCase):
     def test_source_app_ignores_local_app_data(self):
         with patch.object(sys, 'frozen', False, create=True), \
                 patch.dict(os.environ, {'LOCALAPPDATA': '/user/local-data'}):
-            self.assertEqual(word_cache._cache_path(), Path(word_cache.__file__).resolve().parent.parent / 'config/word_cache.sqlite3')
+            self.assertEqual(word_cache._cache_path(), Path(word_cache.__file__).resolve().parent.parent / 'runtime/config/word_cache.sqlite3')
 
 
 if __name__ == '__main__':

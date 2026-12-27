@@ -58,7 +58,11 @@ class Ui_Form(QDialog):
         self.reject()
 
     def ignore(self):
-        self.public_info.read_seen()
+        try:
+            self.public_info.read_seen()
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "保存失败", f"未能保存设置。{exc}")
+            return
         self.accept()
 
 if __name__ == '__main__':

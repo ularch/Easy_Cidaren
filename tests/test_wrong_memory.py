@@ -113,7 +113,7 @@ class MemoryTests(unittest.TestCase):
 
 
     def test_memory_location_is_independent_of_working_directory(self):
-        expected = Path(wrong_memory.__file__).absolute().parent.parent / 'config/wrong_memory.json'
+        expected = Path(wrong_memory.__file__).absolute().parent.parent / 'runtime/config/wrong_memory.json'
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             self.assertEqual(Path(wrong_memory._mem_path()), expected)
             self.assertFalse((Path(directory) / 'config').exists())

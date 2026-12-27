@@ -10,7 +10,7 @@ from util import answer_lib
 
 class AnswerLibraryPathTests(unittest.TestCase):
     def test_source_path_is_independent_of_working_directory(self):
-        expected = Path(answer_lib.__file__).absolute().parent.parent / 'config/answer_lib.json'
+        expected = Path(answer_lib.__file__).absolute().parent.parent / 'runtime/config/answer_lib.json'
         with tempfile.TemporaryDirectory() as other, chdir(other):
             self.assertEqual(Path(answer_lib._lib_path()), expected)
 
@@ -32,7 +32,8 @@ class AnswerLibraryPathTests(unittest.TestCase):
                 self.assertEqual(answer_lib.lookup_word('测试释义'), ['original'])
                 answer_lib.add_answer('测试释义', ['test phrase'])
                 answer_lib.add_word_answer('测试释义', ['test'])
-            stored = json.loads((root / 'config/answer_lib.json').read_text(encoding='utf-8'))
+            stored = json.loads((root / 'runtime/config/answer_lib.json').read_text(encoding='utf-8'))
+            self.assertEqual(json.loads((config / 'answer_lib.json').read_text(encoding='utf-8')), data)
             self.assertEqual(stored['测试释义'], ['original phrase', 'test phrase'])
             self.assertEqual(stored['_word_answers']['测试释义'], ['original', 'test'])
             self.assertEqual(json.loads(unrelated.read_text(encoding='utf-8')), unrelated_data)
@@ -42,7 +43,7 @@ class AnswerLibraryPathTests(unittest.TestCase):
             root = Path(directory)
             with patch.object(answer_lib, '__file__', str(root / 'util/answer_lib.py')), \
                     patch.object(answer_lib, '_lib', None), chdir(other):
-                self.assertEqual(Path(answer_lib._lib_path()), root / 'config/answer_lib.json')
+                self.assertEqual(Path(answer_lib._lib_path()), root / 'runtime/config/answer_lib.json')
                 self.assertIsNone(answer_lib.lookup('测试释义'))
                 self.assertFalse((root / 'config').exists())
                 self.assertFalse((Path(other) / 'config').exists())

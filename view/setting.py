@@ -303,8 +303,13 @@ class Ui_Form(QWidget):
                 accept_encoding = 'gzip, deflate, br'
             else:
                 accept_encoding = 'gzip, deflate'
-            self.public_info.input_info(min_time, max_time, min_time_2, max_time_2, br_choices, accept_encoding, play_music, music_path,
-                                        compat_mode)
+            try:
+                self.public_info.input_info(min_time, max_time, min_time_2, max_time_2, br_choices,
+                                            accept_encoding, play_music, music_path, compat_mode)
+            except (OSError, ValueError) as exc:
+                self.warn_info.setText("保存失败，请检查配置文件和写入权限")
+                Log("setting").error(f"保存首选项失败: {exc}")
+                return False
             setting = Log("setting")
             setting.logger.info("修改首选项设置成功")
             return True

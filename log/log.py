@@ -1,13 +1,15 @@
 import logging
 import os
+import re
 import sys
 import datetime
 import glob
 import shutil
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
+from util.storage import runtime_root
 
 # 创建logs目录（如果不存在）
-log_dir = os.path.join(os.path.dirname(__file__), '.', 'logs')
+log_dir = str(runtime_root(os.path.dirname(os.path.dirname(__file__))) / 'logs')
 os.makedirs(log_dir, exist_ok=True)
 
 
@@ -31,6 +33,26 @@ log_filename = os.path.join(log_dir, f"app_{timestamp}.log")
 
 # logger变量
 logger_instance = None
+_active_token = ""
+_token_field = re.compile(
+    r"""(?i)(\b(?:user_?token|access_token|token)["']?\s*[:=：]\s*["']?)([^\s"',;&}]+)"""
+)
+
+
+def set_log_token(token):
+    """在请求之前设置要从日志中屏蔽的当前凭据。"""
+    global _active_token
+    _active_token = token or ""
+
+
+class _SafeFormatter(logging.Formatter):
+    def format(self, record):
+        # 格式化之后再脱敏，覆盖参数、响应内容和异常堆栈。
+        text = super().format(record)
+        token = _active_token
+        if token:
+            text = text.replace(token, "[已隐藏]")
+        return _token_field.sub(r"\1[已隐藏]", text)
 
 
 def setup_logger():
@@ -44,7 +66,7 @@ def setup_logger():
     # 清除现有的处理器以避免重复
     logger_instance.handlers.clear()
 
-    formatter = logging.Formatter(
+    formatter = _SafeFormatter(
         "[%(asctime)s] %(name)s %(levelname)s: %(message)s",
         datefmt="%Y-%m-%d %I:%M:%S"
     )
@@ -72,7 +94,7 @@ def get_file_logger(name):
     
     # 只有当日志记录器没有处理器时才添加FileHandler
     if not file_logger.handlers:
-        formatter = logging.Formatter(
+        formatter = _SafeFormatter(
             "[%(asctime)s] %(name)s %(levelname)s: %(message)s",
             datefmt="%Y-%m-%d %I:%M:%S"
         )
@@ -166,7 +188,7 @@ class Log:
         import subprocess
         import sys
 
-        logs_path = os.path.join(os.path.dirname(__file__), './logs')
+        logs_path = log_dir
         os.makedirs(logs_path, exist_ok=True)
 
         if sys.platform == 'win32':

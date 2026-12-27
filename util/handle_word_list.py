@@ -1,19 +1,22 @@
-from decryptencrypt.debase64 import debase64
-import json
-import os
+from pathlib import Path
+
+from log.log import Log
+from util.storage import data_path, update_object
+
+from api.response import InvalidResponseError, decode_data
 
 
-def handle_word_result(public_info) -> None:
+def handle_word_result(public_info) -> dict:
     word_list = []
     word_dict = {}
-    try:
-        for word in public_info.get_word_list_result['data']['word_list']:
-            word_list.append(word['word'])
-            word_dict[word['word_zh']] = word['word']
-    except:
-        for word in debase64(public_info.get_word_list_result['data'], public_info.get_word_list_result['jv'])['word_list']:
-            word_list.append(word['word'])
-            word_dict[word['word_zh']] = word['word']
+    data = decode_data(public_info.get_word_list_result, '单元词表')
+    if not isinstance(data.get('word_list'), list):
+        raise InvalidResponseError('单元响应缺少词表')
+    for word in data['word_list']:
+        if not isinstance(word, dict) or not isinstance(word.get('word'), str) or 'word_zh' not in word:
+            raise InvalidResponseError('单元词表条目格式错误')
+        word_list.append(word['word'])
+        word_dict[word['word_zh']] = word['word']
     # 当前单元词表覆盖 word_list(判词依赖当前单元)
     public_info.word_list = word_list
     # word_dict 跨单元合并(全局词表池: mode 73 前缀单词可能在其他单元词表)
@@ -23,7 +26,8 @@ def handle_word_result(public_info) -> None:
     # 持久化(跨进程累积: 单任务/不同刷题顺序下全局池完整); 词表池自学习关闭时不写入
     if getattr(public_info, '_self_learn_pool', True):
         try:
-            with open(os.path.join(public_info.path, "config", "word_pool.json"), 'w', encoding='utf-8') as f:
-                json.dump(public_info.word_dict, f, ensure_ascii=False)
-        except Exception:
-            pass
+            path = data_path(public_info.path, 'word_pool.json')
+            update_object(path, public_info.word_dict, Path(public_info.path) / 'config/word_pool.json')
+        except (OSError, ValueError, TypeError) as exc:
+            Log("word_pool").warning(f"保存词表池失败，本次变更仅保存在内存中: {exc}")
+    return data

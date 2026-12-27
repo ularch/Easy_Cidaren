@@ -63,7 +63,8 @@ class Ui_Form(QDialog):
         import subprocess
         import sys
 
-        logs_path = os.path.join(os.path.dirname(__file__), '..', 'log', 'logs')
+        from log.log import log_dir
+        logs_path = log_dir
         os.makedirs(logs_path, exist_ok=True)
 
         if sys.platform == 'win32':

@@ -1,0 +1,14 @@
+{
+  "min_time": 1,
+  "max_time": 2,
+  "spend_min_time": 5,
+  "spend_max_time": 15,
+  "br_choices": true,
+  "compat_mode": false,
+  "accept_encoding": "gzip, deflate, br",
+  "read": false,
+  "play_music": true,
+  "music_path": "",
+  "self_learn_lib": true,
+  "self_learn_pool": true
+}

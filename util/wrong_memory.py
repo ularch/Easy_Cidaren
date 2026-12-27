@@ -1,9 +1,10 @@
 import json
-import os
+from pathlib import Path
 import threading
 import time
 
 from log.log import Log
+from util.storage import data_path, read_object, update_object
 from util.text_norm import norm_key, norm_text
 
 MEM_FILE = 'wrong_memory.json'
@@ -14,8 +15,11 @@ memory_logger = Log('wrong_memory')
 
 
 def _mem_path():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(root, 'config', MEM_FILE)
+    return data_path(Path(__file__).resolve().parents[1], MEM_FILE)
+
+
+def _legacy_path():
+    return Path(__file__).resolve().parents[1] / 'config' / MEM_FILE
 
 
 def _key(mode, content, remark):
@@ -25,19 +29,14 @@ def _key(mode, content, remark):
 
 def load_memory(force=False):
     global _memory
-    if _memory is None or force:
-        path = _mem_path()
-        if os.path.exists(path):
+    with _lock:
+        if _memory is None or force:
             try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                _memory = data if isinstance(data, dict) else {}
-            except Exception as e:
-                memory_logger.error(f"加载错题记忆失败: {e}")
+                _memory = read_object(_mem_path(), _legacy_path())
+            except (OSError, ValueError) as exc:
+                memory_logger.error(f"加载错题记忆失败: {exc}")
                 _memory = {}
-        else:
-            _memory = {}
-    return _memory
+        return _memory
 
 
 def lookup(mode, content, remark):
@@ -61,13 +60,13 @@ def lookup(mode, content, remark):
 
 def record(mode, content, remark, answers):
     """判错后记录服务端返回的标准答案(选项内容/短语), 再次判错覆盖旧值"""
+    global _memory
     clean = [a for a in answers if isinstance(a, str) and a.strip()]
     if not clean:
         return
     key = _key(mode, content, remark)
     with _lock:
-        memory = load_memory()
-        memory[key] = {
+        entry = {
             'mode': mode,
             'content': content if isinstance(content, str) else '',
             'remark': remark if isinstance(remark, str) else '',
@@ -75,8 +74,6 @@ def record(mode, content, remark, answers):
             'updated': time.strftime('%Y-%m-%d %H:%M:%S'),
         }
         try:
-            with open(_mem_path(), 'w', encoding='utf-8') as f:
-                json.dump(memory, f, ensure_ascii=False, indent=2)
-            memory_logger.info(f"记录错题答案: mode={mode} answers={clean}")
-        except Exception as e:
-            memory_logger.error(f"保存错题记忆失败: {e}")
+            _memory = update_object(_mem_path(), {key: entry}, _legacy_path())
+        except (OSError, ValueError, TypeError) as exc:
+            memory_logger.error(f"保存错题记忆失败: {exc}")

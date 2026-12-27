@@ -1,0 +1,139 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from publicInfo.publicInfo import PublicInfo
+from util import answer_lib, storage, word_cache, wrong_memory
+from util.handle_word_list import handle_word_result
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.root / 'config'
+        self.source.mkdir()
+        self.data = self.root / 'runtime/config'
+        self.config = self.source / 'config.json'
+        defaults = Path(__file__).resolve().parents[1] / 'config/defaults/config.json'
+        settings = json.loads(defaults.read_bytes())
+        settings.update(version='1.0.0', know_version='1.0.0')
+        self.config.write_text(json.dumps(settings), encoding='utf-8')
+        for module in (answer_lib, wrong_memory, word_cache):
+            self.enterContext(patch.object(module, '__file__', str(self.root / 'util/module.py')))
+        self.enterContext(patch.object(answer_lib, '_lib', None))
+        self.enterContext(patch.object(wrong_memory, '_memory', None))
+
+    def test_write_and_replace_failures_leave_no_temp_files(self):
+        original = self.config.read_bytes()
+        for name in ('fsync', 'replace'):
+            with self.subTest(name=name), patch.object(os, name, side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    storage.atomic_write_json(self.config, {'changed': True})
+            self.assertEqual(self.config.read_bytes(), original)
+            self.assertEqual(list(self.source.iterdir()), [self.config])
+        with self.assertRaises(TypeError):
+            storage.atomic_write_json(self.config, {'invalid': object()})
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_addition_retries_after_io_failure_for_both_namespaces(self):
+        for add, lookup in ((answer_lib.add_answer, answer_lib.lookup),
+                            (answer_lib.add_word_answer, answer_lib.lookup_word)):
+            with self.subTest(add=add):
+                add('term', ['old'])
+                path = self.data / 'answer_lib.json'
+                original = path.read_bytes()
+                with patch.object(os, 'replace', side_effect=OSError('busy')):
+                    add('term', ['new'])
+                self.assertEqual(lookup('term'), ['old'])
+                self.assertEqual(path.read_bytes(), original)
+                add('term', ['new'])
+                answer_lib.load_lib(force=True)
+                self.assertEqual(lookup('term'), ['old', 'new'])
+
+    def test_failed_memory_save_preserves_cached_and_persisted_value(self):
+        wrong_memory.record(17, 'term', '', ['old'])
+        with patch.object(os, 'replace', side_effect=OSError('busy')):
+            wrong_memory.record(17, 'term', '', ['new'])
+        self.assertEqual(wrong_memory.lookup(17, 'term', ''), ['old'])
+        wrong_memory.load_memory(force=True)
+        self.assertEqual(wrong_memory.lookup(17, 'term', ''), ['old'])
+        wrong_memory.record(17, 'term', '', ['new'])
+        self.assertEqual(wrong_memory.lookup(17, 'term', ''), ['new'])
+
+    def test_bad_json_is_not_overwritten(self):
+        self.data.mkdir(parents=True)
+        for name in ('answer_lib.json', 'wrong_memory.json', 'word_pool.json', 'config.json'):
+            (self.data / name).write_bytes(b'{')
+        info = PublicInfo(self.root)
+        with self.assertRaises(ValueError):
+            info.read_seen()
+        info.get_word_list_result = {'data': {'word_list': []}}
+        handle_word_result(info)
+        answer_lib.add_answer('term', ['value'])
+        wrong_memory.record(17, 'term', '', ['value'])
+        self.assertEqual(len(list(self.data.iterdir())), 4)
+        for path in self.data.iterdir():
+            self.assertEqual(path.read_bytes(), b'{')
+
+    def test_settings_commit_before_state_change_and_version_tracks_resources(self):
+        info = PublicInfo(self.root)
+        original = self.config.read_bytes()
+        with patch.object(os, 'replace', side_effect=OSError('disk full')):
+            for action in (info.read_seen, lambda: info.ignore_version('2.0.0'),
+                           lambda: info.input_info(8, 9, 8, 9, True, 'gzip')):
+                with self.assertRaises(OSError):
+                    action()
+        self.assertEqual((info.min_time, info.read, info.know_version), (1, False, '1.0.0'))
+        info.read_seen()
+        info.ignore_version('2.0.0')
+        info.input_info(8, 9, 8, 9, True, 'gzip')
+        self.assertEqual(self.config.read_bytes(), original)
+        self.config.write_text(json.dumps(dict(json.loads(original), version='1.1.0')), encoding='utf-8')
+        restored = PublicInfo(self.root)
+        self.assertEqual((restored.version, restored.min_time, restored.read, restored.know_version),
+                         ('1.1.0', 8, True, '2.0.0'))
+
+    def test_word_pool_preserves_local_history_and_can_retry(self):
+        legacy = self.source / 'word_pool.json'
+        legacy.write_bytes(b'{"legacy":"old"}')
+        info = PublicInfo(self.root)
+        info.get_word_list_result = {'data': {'word_list': [{'word_zh': 'current', 'word': 'new'}]}}
+        with patch.object(os, 'replace', side_effect=OSError('disk full')):
+            handle_word_result(info)
+        self.assertEqual(info.word_dict, {'legacy': 'old', 'current': 'new'})
+        self.assertEqual(PublicInfo(self.root).word_dict, {'legacy': 'old'})
+        handle_word_result(info)
+        self.assertEqual(PublicInfo(self.root).word_dict, info.word_dict)
+        self.assertEqual(json.loads(legacy.read_bytes()), {'legacy': 'old'})
+
+    def test_frozen_app_writes_to_per_user_directory_only(self):
+        local = self.root / 'profile'
+        (self.source / 'answer_lib.json').write_bytes(b'{"term":["old"]}')
+        original = {p: p.read_bytes() for p in self.source.iterdir()}
+        with patch.object(sys, 'frozen', True, create=True), patch.dict(os.environ, LOCALAPPDATA=str(local)):
+            self.assertEqual(answer_lib.lookup('term'), ['old'])
+            answer_lib.add_answer('term', ['new'])
+            wrong_memory.record(17, 'term', '', ['value'])
+            info = PublicInfo(self.root)
+            info.read_seen()
+            info.get_word_list_result = {'data': {'word_list': []}}
+            handle_word_result(info)
+            self.assertTrue(PublicInfo(self.root).read)
+        self.assertEqual({p: p.read_bytes() for p in self.source.iterdir()}, original)
+        self.assertEqual({p.name for p in (local / 'Easy_Cidaren/config').iterdir()},
+                         {'answer_lib.json', 'wrong_memory.json', 'config.json', 'word_pool.json'})
+
+    def test_source_cache_is_copied_without_modifying_previous_database(self):
+        legacy = self.source / 'word_cache.sqlite3'
+        key = ('unit', 'course', 'term')
+        with patch.object(word_cache, '_cache_path', return_value=legacy):
+            self.assertTrue(word_cache.save(key, {'item': 'old'}))
+        original = legacy.read_bytes()
+        self.assertEqual(word_cache.lookup(key), {'item': 'old'})
+        self.assertTrue(word_cache.save(key, {'item': 'new'}))
+        self.assertEqual(word_cache.lookup(key), {'item': 'new'})
+        self.assertEqual(legacy.read_bytes(), original)

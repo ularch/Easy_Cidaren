@@ -87,7 +87,7 @@ class CompatibilityTests(unittest.TestCase):
             self.assertFalse(info.compat_mode)
             info.input_info(2, 3, 5, 15, True, 'gzip', compat_mode=False)
             self.assertFalse(PublicInfo(directory).compat_mode)
-            self.assertFalse(json.loads(target.read_text(encoding='utf-8'))['compat_mode'])
+            self.assertFalse(json.loads((Path(directory) / 'runtime/config/config.json').read_text(encoding='utf-8'))['compat_mode'])
 
 
 if __name__ == '__main__':

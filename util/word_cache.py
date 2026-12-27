@@ -4,19 +4,31 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
+from tempfile import TemporaryDirectory
 
 from log.log import Log
+from util.storage import data_path
 
 cache_logger = Log('word_cache')
 
 
 def _cache_path():
-    if getattr(sys, 'frozen', False):
-        local_data = os.environ.get('LOCALAPPDATA')
-        root = Path(local_data) / 'Easy_Cidaren' if local_data else Path.home() / '.Easy_Cidaren'
-    else:
-        root = Path(__file__).resolve().parent.parent
-    return root / 'config' / 'word_cache.sqlite3'
+    root = Path(__file__).resolve().parents[1]
+    target = data_path(root, 'word_cache.sqlite3')
+    legacy = root / 'config' / target.name
+    if not getattr(sys, 'frozen', False) and not target.exists() and legacy.is_file():
+        # 只迁移旧版源码运行生成的数据库，SQLite 备份包含已提交的 WAL 数据。
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=target.parent) as folder:
+            candidate = Path(folder) / target.name
+            with closing(sqlite3.connect(legacy.as_uri() + '?mode=ro', uri=True)) as src, \
+                    closing(sqlite3.connect(candidate)) as dst:
+                src.backup(dst)
+            try:
+                os.link(candidate, target)  # 其他进程已完成迁移时，不覆盖它的新记录。
+            except FileExistsError:
+                pass
+    return target
 
 
 def lookup(key):
