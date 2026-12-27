@@ -188,11 +188,9 @@ pip install -r requirements.txt
 ## 支持项目
   <a href="https://afdian.com/a/ularch"><img width="200" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.png" alt=""></a>
 
-<div align="center">
 🌟 请点点右上角的 Star，多多支持本项目开发~
-</div>
 
-## 🍀 贡献者
+## 贡献者
 
 感谢以下贡献者对本项目做出的贡献，如有问题或建议，请提交 [Issue](https://github.com/ularch/Easy_Cidaren/issues) 或 [Pull Request](https://github.com/ularch/Easy_Cidaren/pulls)。
 
