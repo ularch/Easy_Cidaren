@@ -1,6 +1,7 @@
 import os
 
 from api.basic_api import use_api_get_prototype
+from api.response import TASK_ERRORS
 from log.log import Log
 
 # 使用本地目录的模型，便于打包
@@ -66,6 +67,8 @@ def word_revert(word: str, sentence: str = None) -> str:
         module.logger.error(f"模型转原型失败: {e}")
         try:
             return use_api_get_prototype(word)
+        except TASK_ERRORS:
+            raise
         except Exception as api_error:
             module.logger.warning(f"api 转原型也失败({api_error})，退回原词 {word}")
             return word

@@ -4,7 +4,7 @@
 
 import re
 
-_POS_RE = re.compile(r'^\s*([A-Za-z]+)\.\s*')
+_POS_RE = re.compile(r'^\s*([A-Za-z]+)(?:\.\s*|\s+)')
 _POS_ALIAS = {
     'n': 'n', 'noun': 'n',
     'v': 'v', 'vt': 'v', 'vi': 'v', 'verb': 'v',
@@ -103,13 +103,41 @@ def pick_by_sense(options, target):
     return None
 
 
-def pick_by_option_order(options, targets):
-    """未知义项时的兜底"""
-    for option in options:
-        for target in targets:
-            if groups_match(option, target):
-                return option
-    return None
+def pick_by_option_order(options, targets, exam=None):
+    """未知义项时的兜底: 多个候选时按题干中文备注重合度择义, 平局按选项顺序"""
+    matched = [option for option in options
+               if any(groups_match(option, target) for target in targets)]
+    if not matched:
+        return None
+    if len(matched) == 1:
+        return matched[0]
+    remark_text = _remark_text(exam)
+    if remark_text:
+        scored = [(_context_score(option, remark_text), -index, option)
+                  for index, option in enumerate(matched)]
+        best = max(scored)
+        if best[0] > 0:
+            return best[2]
+    return matched[0]
+
+
+def _remark_text(exam):
+    """题干中文备注, 去标点空白用于义项上下文匹配"""
+    stem = exam.get('stem') if isinstance(exam, dict) else None
+    remark = stem.get('remark') if isinstance(stem, dict) else None
+    if not isinstance(remark, str):
+        return ''
+    return re.sub(r'[^\u4e00-\u9fffA-Za-z0-9]', '', remark)
+
+
+def _context_score(option, remark_text):
+    """选项中文义项与题干备注的重合分(去掉末尾'的/地/得'兼容词形变化)"""
+    score = 0
+    for group in norm_groups(option):
+        for variant in {group, group.rstrip('的地得')}:
+            if variant and variant in remark_text:
+                score += len(variant)
+    return score
 
 
 def choose_option(query_result: dict, exam: dict, options) -> str or None:
@@ -122,4 +150,4 @@ def choose_option(query_result: dict, exam: dict, options) -> str or None:
         hit = pick_by_sense(options, means[sense])
         if hit:
             return hit
-    return pick_by_option_order(options, means)
+    return pick_by_option_order(options, means, exam)

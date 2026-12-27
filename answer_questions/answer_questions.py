@@ -1,6 +1,5 @@
 import random
 import re
-import time
 import json
 from urllib.parse import unquote
 
@@ -12,10 +11,13 @@ from util.basic_util import delete_other_char
 from util.answer_lib import lookup, lookup_word
 from util.wrong_memory import lookup as lookup_wrong
 from util.text_norm import norm_key, norm_text
+from util.mean_match import norm_groups
 from util.select_mean import select_mean, handle_query_word_mean, filler_option, select_match_word, word_examples, \
     is_word_exist
 from util.word_form import match_in_list
 from util.word_revert import word_revert
+from util.task_control import check_cancelled, task_wait
+from api.response import TASK_ERRORS
 
 query_answer = Log('answer_questions')
 
@@ -209,16 +211,18 @@ def submit(public_info: PublicInfo, option: int or str or dict):
     :param option: 选项索引或单词
     :return: None
     """
+    check_cancelled(public_info)
     public_info.topic_code = public_info.exam['topic_code']
     # submit result
     if type(option) == dict:
         # resolve mode == 31
         for answer_index in option.values():
+            check_cancelled(public_info)
             submit_result(public_info, answer_index)
     else:
         submit_result(public_info, option)
     #
-    time.sleep(random.uniform(0.2, 0.6))
+    task_wait(public_info, random.uniform(0.2, 0.6))
     # get next exam
     next_exam(public_info)
 
@@ -228,10 +232,61 @@ def jump_read(public_info):
     """
     跳过阅读卡片
     """
-    time.sleep(random.uniform(0.3, 1.0))
+    task_wait(public_info, random.uniform(0.3, 1.0))
     query_answer.logger.info("跳过阅读单词卡片")
     next_exam(public_info)
-    public_info.topic_code = public_info.exam['topic_code']
+    if public_info.exam != 'complete':
+        public_info.topic_code = public_info.exam['topic_code']
+
+
+def _phrase_text(sen_content: str) -> str:
+    """词条例句/短语中的 {word} 占位标记去掉, 还原成普通英文短语"""
+    return re.sub(r'[{}]', '', sen_content or '')
+
+
+def _text_remark_score(text: str, remark_key: str) -> int:
+    """中文释义/搭配说明与题干中文的重合分(去标点后的子串命中长度和)"""
+    if not remark_key or not text:
+        return 0
+    score = 0
+    for group in norm_groups(text):
+        g = group.rstrip('的地得')
+        if len(g) >= 2 and g in remark_key:
+            score += len(g)
+    return score
+
+
+def _usage_phrase_fallback(public_info, word_mean, options, option_queries):
+    """词典无完整短语信息时: 用 usage.text 搭配骨架 + 剩余非干扰选项拼短语(仅在模板空位匹配时采用)"""
+    if not options or not option_queries:
+        return None
+    remark_key = norm_key(word_mean)
+    opt_by_key = {_norm_option(o): o for o in options}
+    score_by_opt = {}
+    for opt, q in option_queries.items():
+        score_by_opt[opt] = max((_text_remark_score(' '.join(m.get('mean') or []), remark_key)
+                                 for m in (q.get('means') or [])), default=0)
+    patterns = []
+    for opt, q in option_queries.items():
+        for mean in (q.get('means') or []):
+            for usage in mean.get('usages') or []:
+                u = usage.get('usage') or {}
+                text = re.sub(r'\([^)]*\)', ' ', u.get('text') or '')
+                tokens = re.findall(r"[A-Za-z][A-Za-z'\-]*\.?", text)
+                mapped = [m for m in (opt_by_key.get(_norm_option(t)) for t in tokens) if m]
+                if not mapped or opt not in mapped:
+                    continue
+                cn_score = _text_remark_score(u.get('cn') or '', remark_key)
+                patterns.append((len(mapped), cn_score, mapped, opt))
+    for _, _, mapped, _ in sorted(patterns, key=lambda item: (item[0], item[1]), reverse=True):
+        used = set(mapped)
+        left = [o for o in options if o not in used
+                and not (o in score_by_opt and score_by_opt[o] <= 0)]
+        answer = _build_phrase_answer(public_info, ' '.join(mapped + left))
+        if answer:
+            query_answer.logger.info(f"搭配骨架补全:{mapped + left}")
+            return answer
+    return None
 
 
 # mean form word
@@ -256,9 +311,11 @@ def select_word(public_info) -> int or str or None:
         query_answer.logger.info(f"答案库候选无法覆盖当前选项:{lib_answers}")
     # option word
     options = filler_option(public_info)
+    option_queries = {}
     for option in options:
         # word is exist word_list
         if is_word_exist(public_info, option):
+            option_queries[option] = public_info.word_query_result
             # two response types
             if public_info.word_query_result.get('means'):
                 query_result = public_info.word_query_result['means']
@@ -267,21 +324,34 @@ def select_word(public_info) -> int or str or None:
                         phrases_infos = usage['phrases_infos']
                         if phrases_infos:
                             for phrases_info in phrases_infos:
-                                # match same mean
-                                if phrases_info['sen_mean_cn'] == word_mean:
-                                    return delete_other_char(phrases_info['sen_content'])
-
+                                # match same mean: 多条同义短语都要过模板/选项校验, 不能直接返回
+                                if phrases_info.get('sen_mean_cn') == word_mean:
+                                    answer = _build_phrase_answer(public_info, _phrase_text(phrases_info['sen_content']))
+                                    if answer:
+                                        query_answer.logger.info(
+                                            f"词典短语命中:{phrases_info['sen_content']} -> {answer}")
+                                        return answer
             else:
                 query_result = public_info.word_query_result['options']
                 for content in query_result:
                     for usage_info in content['content']['usage_infos']:
-                        if usage_info['sen_mean_cn'] == word_mean:
-                            return delete_other_char(usage_info['sen_content'])
+                        if usage_info.get('sen_mean_cn') == word_mean:
+                            answer = _build_phrase_answer(public_info, _phrase_text(usage_info['sen_content']))
+                            if answer:
+                                query_answer.logger.info(
+                                    f"词典短语命中:{usage_info['sen_content']} -> {answer}")
+                                return answer
     # 词表短语兜底: 术语课程按中文释义反查英文短语
     phrase = _match_phrase_by_word_zh(public_info, word_mean)
     if phrase:
         query_answer.logger.info(f"词表匹配到短语:{phrase}")
-        return _build_phrase_answer(public_info, unquote(phrase))
+        answer = _build_phrase_answer(public_info, unquote(phrase))
+        if answer:
+            return answer
+    # 搭配骨架兜底: usage.text(如 postpone sth) + 剩余非干扰选项(to) 拼完整短语
+    answer = _usage_phrase_fallback(public_info, word_mean, options, option_queries)
+    if answer:
+        return answer
     query_answer.logger.info("查询失败,准备跳过")
     # exit(-1)
     return None
@@ -298,6 +368,8 @@ def _resolve_word(public_info, raw_word: str):
         # 词表未加载（自建任务等），维持旧行为直接交给模型
         try:
             return word_revert(raw_word)
+        except TASK_ERRORS:
+            raise
         except Exception:
             return raw_word
     hit = match_in_list(raw_word, word_list)
@@ -309,6 +381,8 @@ def _resolve_word(public_info, raw_word: str):
     sentence = (exam.get('stem') or {}).get('content') or ''
     try:
         lemma = word_revert(raw_word, sentence)
+    except TASK_ERRORS:
+        raise
     except Exception as e:
         # 模型不可用不该拖垮任务：直接跳过该题
         query_answer.logger.warning(f"模型转原型异常（{e}），跳过该题")
@@ -413,8 +487,9 @@ def together_word(public_info) -> dict:
     query_answer.logger.info("意思相似单词")
     # exam options
     options = filler_option(public_info)
-    # answer
-    result_word = {word['relation']: options.index(word['relation']) for word in public_info.exam['stem']['remark']}
+    # 提交下标必须按服务端原始选项顺序(source_option), filler_option 会把词表内单词前置重排
+    result_word = {word['relation']: public_info.source_option.index(word['relation'])
+                   for word in public_info.exam['stem']['remark']}
     query_answer.logger.info(f"选项{options}")
     query_answer.logger.info(f"答案{result_word}")
     return result_word
@@ -483,25 +558,138 @@ def full_sentence(public_info) -> int or str:
 
 
 # full word
+def _rule_past_participle_forms(word: str) -> list:
+    """规则动词的过去式/过去分词(含短词双写辅音: stun -> stunned), lemminflect 不可用时兜底"""
+    forms = []
+    if word.endswith('e'):
+        forms.append(word + 'd')
+    elif word.endswith('y') and len(word) > 1 and word[-2] not in 'aeiou':
+        forms.append(word[:-1] + 'ied')
+    else:
+        forms.append(word + 'ed')
+        if len(word) >= 3 and len(word) <= 5 and word[-1] not in 'aeiou' \
+                and word[-2] in 'aeiou' and word[-3] not in 'aeiou':
+            forms.append(word + word[-1] + 'ed')
+    return forms
+
+
+def _rule_inflected_forms(word: str) -> list:
+    """规则后缀枚举词形: [(形式, 类型)], 类型: base / 3sg / pp / ing"""
+    forms = [(word, 'base')]
+    if word.endswith(('s', 'x', 'z', 'ch', 'sh')):
+        forms.append((word + 'es', '3sg'))
+    elif word.endswith('y') and len(word) > 1 and word[-2] not in 'aeiou':
+        forms.append((word[:-1] + 'ies', '3sg'))
+    else:
+        forms.append((word + 's', '3sg'))
+    forms.extend((form, 'pp') for form in _rule_past_participle_forms(word))
+    if word.endswith('ie'):
+        forms.append((word[:-2] + 'ying', 'ing'))
+    elif word.endswith('e') and not word.endswith('ee'):
+        forms.append((word[:-1] + 'ing', 'ing'))
+    elif len(word) >= 3 and len(word) <= 5 and word[-1] not in 'aeiou' \
+            and word[-2] in 'aeiou' and word[-3] not in 'aeiou':
+        forms.append((word + word[-1] + 'ing', 'ing'))
+    else:
+        forms.append((word + 'ing', 'ing'))
+    seen = set()
+    result = []
+    for form, kind in forms:
+        if form not in seen:
+            seen.add(form)
+            result.append((form, kind))
+    return result
+
+
+def _inflected_forms(word: str) -> list:
+    """枚举候选词形: [(形式, 类型)], 优先 lemminflect 词典(三单/过去分词/复数等), 不可用退回规则后缀"""
+    try:
+        from lemminflect import getAllInflections
+        inflections = getAllInflections(word) or {}
+    except Exception:
+        inflections = {}
+    if not inflections:
+        return _rule_inflected_forms(word)
+    forms = [(word, 'base')]
+    for tag, values in inflections.items():
+        kind = 'pp' if tag in ('VBD', 'VBN') else 'other'
+        for form in values or ():
+            if form and form != word:
+                forms.append((form, kind))
+    seen = set()
+    result = []
+    for form, kind in forms:
+        if form not in seen:
+            seen.add(form)
+            result.append((form, kind))
+    return result
+
+
+def _is_passive_context(exam) -> bool:
+    """空位前紧跟 be 动词(be {} by ... / is {} in ...), 优先取过去分词形式"""
+    content = ((exam or {}).get('stem') or {}).get('content') or ''
+    return bool(re.search(r'\b(?:be|am|is|are|was|were|been|being)\s+\{\}', content, re.I))
+
+
+def _means_match_score(public_info, word: str, remark_key: str) -> int:
+    """查词释义与题干中文备注的重合分(同长度多候选时消歧)"""
+    try:
+        query_word(public_info, word)
+        handle_query_word_mean(public_info)
+    except TASK_ERRORS:
+        raise
+    except Exception as e:
+        query_answer.logger.warning(f"查词失败,无法用释义消歧[{word}]: {e}")
+        return 0
+    score = 0
+    for mean in (public_info.word_means or []):
+        for group in norm_groups(mean):
+            g = group.rstrip('的地得')
+            if len(g) >= 2 and g in remark_key:
+                score += len(g)
+    return score
+
+
 def complete_sentence(public_info):
     query_answer.logger.info("补全单词")
     word_len = public_info.exam['w_lens'][0]
     # submit not  case sensitive
-    word_start_with = public_info.exam['w_tip'].lower()
-    # iterate over all word in the unit
-    for word in public_info.word_list:
-        if word.startswith(word_start_with):
-            query_answer.logger.info(word)
-            if len(word) == word_len:
-                return word
-            elif len(word) + 1 == word_len:
-                return word + 's'
-            else:
-                result = word_examples(public_info, [word])
-                if result:
-                    return result
-    query_answer.logger.error(f"找不到答案,提交{word}")
-    return word
+    word_start_with = (public_info.exam.get('w_tip') or '').lower()
+    remark_key = norm_key((public_info.exam.get('stem') or {}).get('remark') or '')
+    prefix_words = [w for w in public_info.word_list if str(w).lower().startswith(word_start_with)]
+    # 枚举原形/三单/过去分词等词形, 按 w_lens 精确长度筛选(覆盖被动语态 be + 过去分词)
+    candidates = []
+    for word in prefix_words:
+        for form, kind in _inflected_forms(word):
+            if len(form) == word_len:
+                candidates.append((form, word, kind))
+    if candidates:
+        if len(candidates) == 1:
+            query_answer.logger.info(candidates[0][0])
+            return candidates[0][0]
+        passive = _is_passive_context(public_info.exam)
+        score_cache = {}
+        scored = []
+        for idx, (form, word, kind) in enumerate(candidates):
+            if word not in score_cache:
+                score_cache[word] = _means_match_score(public_info, word, remark_key)
+            pp_pref = 1 if (passive and kind == 'pp') else 0
+            base_pref = 1 if kind == 'base' else 0
+            scored.append((score_cache[word], pp_pref, base_pref, -idx, form))
+        scored.sort(reverse=True)
+        picked = scored[0][4]
+        query_answer.logger.info(
+            f"补全单词候选{[f'{f}:{k}' for f, _, k in candidates]} -> {picked}")
+        return picked
+    # 无精确长度词形: 按原顺序回退例句匹配
+    for word in prefix_words:
+        query_answer.logger.info(word)
+        result = word_examples(public_info, [word])
+        if result:
+            return result
+    fallback = prefix_words[-1] if prefix_words else (public_info.word_list[-1] if public_info.word_list else '')
+    query_answer.logger.error(f"找不到答案,提交{fallback}")
+    return fallback
 
 
 # mode 73: 多空首字母补全单词(提交JSON数组)

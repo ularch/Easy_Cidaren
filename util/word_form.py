@@ -1,13 +1,15 @@
 """
 词形还原
 """
+from functools import lru_cache
 
 # 屈折后缀规则：从词表里的原形出发，枚举它可能出现的表面词形
 _SUFFIX_RULES = ('s', 'es', 'd', 'ed', 'ing', 'ings', 'er', 'est', 'ly')
 
 
-def _inflections(base: str) -> set:
-    """枚举 base 可能的屈折形式。"""
+@lru_cache(maxsize=4096)
+def _inflections(base: str) -> frozenset:
+    """枚举 base 可能的屈折形式: 规则后缀 + lemminflect 词典(不规则动词/名词复数等)"""
     forms = {base}
     for suffix in _SUFFIX_RULES:
         forms.add(base + suffix)
@@ -20,7 +22,30 @@ def _inflections(base: str) -> set:
     if len(base) > 2 and base[-1] not in 'aeiou':
         # 双写辅音: stop -> stopped / stopping
         forms.update({base + base[-1] + s for s in ('ed', 'ing', 'er', 'est')})
-    return forms
+    try:
+        from lemminflect import getAllInflections
+        for words in (getAllInflections(base) or {}).values():
+            forms.update(words)
+    except Exception:
+        pass
+    return frozenset(forms)
+
+
+def _library_lemmas(surface: str) -> list:
+    """lemminflect 反查原型候选(不规则动词等); 库不可用时返回空列表"""
+    try:
+        from lemminflect import getLemma
+    except Exception:
+        return []
+    lemmas = []
+    for upos in ('VERB', 'NOUN', 'ADJ', 'ADV'):
+        try:
+            for lemma in getLemma(surface, upos=upos) or ():
+                if lemma and lemma != surface and lemma not in lemmas:
+                    lemmas.append(lemma)
+        except Exception:
+            continue
+    return lemmas
 
 
 def match_in_list(surface: str, word_list) -> str or None:
@@ -43,4 +68,7 @@ def match_in_list(surface: str, word_list) -> str or None:
     for base, original in table.items():
         if target in _inflections(base):
             return original
+    for lemma in _library_lemmas(target):
+        if lemma in table:
+            return table[lemma]
     return None

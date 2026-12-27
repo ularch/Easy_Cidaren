@@ -1,4 +1,5 @@
 spacy==3.7.2
+lemminflect==0.2.4
 PyQt6==6.7.0
 Requests==2.32.2
 Brotli==1.1.0
