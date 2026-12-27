@@ -18,7 +18,9 @@
     * build 默认拒绝打包"脏"工作区；版本号文件(config.json / version.txt)的改动会被放行，
       因为 bump 本身就会改它们。
     * 发布是不可逆动作，publish 不会被 all 自动执行。
-    * 版本号是校验关系：config.json 的 x.y.z 必须等于 version.txt 的 x.y.z.0。
+    * build、package 和 publish 分别检查运行时文件，--allow-dirty 不跳过这些检查。
+    * config/defaults/ 是发行初始快照。config/config.json 只提供版本号。
+    * 构建、压缩、发布均核对配置、version.txt 和 EXE 版本。请使用含 pefile 的构建环境。
 """
 
 import argparse
@@ -28,6 +30,16 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
+
+if __package__:
+    from .bundle_policy import check_archive, check_directory
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools.bundle_policy import check_archive, check_directory
+
+from util.storage import atomic_write_json, atomic_write_text
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_JSON = ROOT / "config" / "config.json"
@@ -67,6 +79,8 @@ def dotted4(parts: tuple) -> str:
 
 def read_config_versions():
     data = json.loads(CONFIG_JSON.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("config.json 顶层应为对象")
     return data.get("version"), data.get("know_version")
 
 
@@ -107,19 +121,24 @@ def write_version_txt(parts: tuple) -> str:
 # ---------------------------------------------------------------- check
 
 def cmd_check(_args) -> int:
-    cfg_version, cfg_know = read_config_versions()
-    vt = read_version_txt()
+    try:
+        cfg_version, cfg_know = read_config_versions()
+        vt = read_version_txt()
+    except (OSError, ValueError) as exc:
+        return _fail(f"无法读取版本信息: {exc}")
+    if not isinstance(cfg_version, str):
+        return _fail("config.json 版本号无效")
     problems = []
 
     if not cfg_version:
         problems.append("config.json 缺少 version 字段")
-    elif not VERSION_RE.match(cfg_version):
+    elif not VERSION_RE.fullmatch(cfg_version):
         problems.append(f"config.json 的 version 格式不对: {cfg_version!r}")
 
     if cfg_version and cfg_know != cfg_version:
         problems.append(f"config.json 中 know_version({cfg_know}) != version({cfg_version})")
 
-    if cfg_version and VERSION_RE.match(cfg_version):
+    if cfg_version and VERSION_RE.fullmatch(cfg_version):
         expect = parse_version(cfg_version)
         expect4 = dotted4(expect)
         if vt["filevers"] != expect:
@@ -153,22 +172,34 @@ def cmd_bump(args) -> int:
     except ValueError as exc:
         return _fail(str(exc))
 
-    data = json.loads(CONFIG_JSON.read_text(encoding="utf-8"))
-    new_data = dict(data)
-    new_data["version"] = args.version
-    new_data["know_version"] = args.version
-    old_txt = VERSION_TXT.read_text(encoding="utf-8")
-    new_txt = write_version_txt(parts)
+    try:
+        data = json.loads(CONFIG_JSON.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("config.json 顶层应为对象")
+        old_txt = VERSION_TXT.read_bytes().decode("utf-8")
+        new_txt = write_version_txt(parts)
+    except (OSError, ValueError) as exc:
+        return _fail(f"无法读取版本文件: {exc}")
+    new_data = dict(data, version=args.version, know_version=args.version)
 
     if args.dry_run:
         print(f"[dry-run] 版本号将改为 {args.version}（未写入文件）")
         return 0
 
-    if new_data != data:
-        CONFIG_JSON.write_text(
-            json.dumps(new_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if new_txt != old_txt:
-        VERSION_TXT.write_text(new_txt, encoding="utf-8")
+    changed_txt = False
+    try:
+        if new_txt != old_txt.replace("\r\n", "\n"):
+            atomic_write_text(VERSION_TXT, new_txt)
+            changed_txt = True
+        if new_data != data:
+            atomic_write_json(CONFIG_JSON, new_data)
+    except (OSError, ValueError) as exc:
+        if changed_txt:
+            try:
+                atomic_write_text(VERSION_TXT, old_txt)
+            except OSError as rollback:
+                return _fail(f"版本文件保存失败，回滚也失败，请检查 version.txt: {rollback}")
+        return _fail(f"无法写入版本文件: {exc}")
 
     print(f"[完成] 已把 config.json 与 version.txt 的版本号改为 {args.version}")
     return cmd_check(args)
@@ -245,16 +276,10 @@ def cmd_build(args) -> int:
     # 5) 产物校验
     if not EXE_PATH.exists():
         return _fail(f"未生成预期产物: {EXE_PATH}")
-    bundled_cfg = APP_DIR / "_internal" / "config" / "config.json"
-    if bundled_cfg.exists():
-        bundled_version = json.loads(bundled_cfg.read_text(encoding="utf-8")).get("version")
-        expected_version, _ = read_config_versions()
-        if bundled_version != expected_version:
-            return _fail(f"产物内 config.json 版本({bundled_version})与源码({expected_version})不一致")
-        _ok(f"产物版本校验通过: {bundled_version}")
-    else:
-        print(f"[警告] 产物内未找到 {bundled_cfg}")
-
+    try:
+        check_directory(APP_DIR, read_config_versions()[0])
+    except (OSError, ValueError) as exc:
+        return _fail(f"构建产物未通过安全检查: {exc}")
     size_mb = sum(f.stat().st_size for f in APP_DIR.rglob("*") if f.is_file()) / 1024 / 1024
     _ok(f"打包完成: {APP_DIR} ({size_mb:.0f} MB)")
     return 0
@@ -263,14 +288,22 @@ def cmd_build(args) -> int:
 # ---------------------------------------------------------------- package
 
 def cmd_package(_args) -> int:
+    if cmd_check(_args) != 0:
+        return 1
     version, _ = read_config_versions()
     if not (APP_DIR / "Easy_Cidaren.exe").exists():
         return _fail("dist/Easy_Cidaren 尚未打包，请先执行 build")
     zip_path = DIST_DIR / f"Easy_Cidaren_{version}.zip"
-    zip_path.unlink(missing_ok=True)
-    # 保留顶层 Easy_Cidaren/ 目录，解压后得到干净的一个文件夹
-    shutil.make_archive(str(DIST_DIR / f"Easy_Cidaren_{version}"), "zip",
-                        root_dir=str(DIST_DIR), base_dir="Easy_Cidaren")
+    try:
+        check_directory(APP_DIR, version)
+        # 运行过的 dist 可能已生成本地数据。仅在最终 ZIP 也通过检查后替换旧包。
+        with TemporaryDirectory(dir=DIST_DIR) as tmp:
+            candidate = shutil.make_archive(str(Path(tmp) / zip_path.stem), "zip",
+                                            root_dir=str(DIST_DIR), base_dir=APP_DIR.name)
+            check_archive(Path(candidate), version)
+            Path(candidate).replace(zip_path)
+    except (OSError, ValueError, BadZipFile, RuntimeError) as exc:
+        return _fail(f"拒绝打包，请重新构建干净目录: {exc}")
     size_mb = zip_path.stat().st_size / 1024 / 1024
     _ok(f"已生成 {zip_path} ({size_mb:.0f} MB)")
     return 0
@@ -279,10 +312,16 @@ def cmd_package(_args) -> int:
 # ---------------------------------------------------------------- publish
 
 def cmd_publish(args) -> int:
+    if cmd_check(args) != 0:
+        return 1
     version, _ = read_config_versions()
     zip_path = DIST_DIR / f"Easy_Cidaren_{version}.zip"
     if not zip_path.exists():
         return _fail(f"找不到 {zip_path}，请先执行 package")
+    try:
+        check_archive(zip_path, version)
+    except (OSError, ValueError, BadZipFile, RuntimeError) as exc:
+        return _fail(f"拒绝发布，请重新构建并打包: {exc}")
 
     if shutil.which("gh") is None:
         return _fail("未找到 gh CLI。安装后执行 gh auth login，或手动在网页上传 "
