@@ -7,14 +7,16 @@
     build                 用 PyInstaller 打包（优先使用 .venv-build 环境）
     package               把 dist/Easy_Cidaren 压成 Easy_Cidaren_<版本>.zip
     publish               用 gh 创建 GitHub Release 并上传 zip
-    all [x.y.z]           bump(可选) -> build -> package
+    test                  运行单元测试，build 和 all 自动执行
+    all [x.y.z]           test -> bump(可选) -> build -> package
 
 常用示例:
-    python tools/release.py check
-    python tools/release.py bump 1.6.1
-    python tools/release.py all 1.6.1
+    .venv-build/Scripts/python.exe tools/release.py test
+    .venv-build/Scripts/python.exe tools/release.py all 1.6.1
 
 说明:
+    * test 运行 unittest 发现的 tests/test_*.py，不运行独立的日志回放脚本。
+    * 单独运行 package 仅压缩现有产物，不重跑测试。
     * build 默认拒绝打包"脏"工作区；版本号文件(config.json / version.txt)的改动会被放行，
       因为 bump 本身就会改它们。
     * 发布是不可逆动作，publish 不会被 all 自动执行。
@@ -25,6 +27,7 @@
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -230,7 +233,27 @@ def _dirty_files():
     return files
 
 
+def cmd_test(_args) -> int:
+    print("[信息] 正在运行单元测试...", flush=True)
+    try:
+        result = subprocess.run(
+            [str(_find_python()), "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+            cwd=ROOT,
+            # Windows 下确保测试和嵌套 Python 子进程以相同编码读写管道。
+            env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"),
+        )
+    except OSError as exc:
+        return _fail(f"无法运行单元测试: {exc}")
+    if result.returncode:
+        return _fail("单元测试未通过或未发现测试，已停止")
+    return 0
+
+
 def cmd_build(args) -> int:
+    return cmd_test(args) or _build(args)
+
+
+def _build(args) -> int:
     # 1) 版本号一致性
     if cmd_check(args) != 0:
         return _fail("版本号不一致，先执行 bump 或手工修正后再打包")
@@ -346,13 +369,13 @@ def cmd_publish(args) -> int:
 # ---------------------------------------------------------------- all
 
 def cmd_all(args) -> int:
+    if cmd_test(args):
+        return 1
     if args.version:
         bump_args = argparse.Namespace(version=args.version, dry_run=False)
         if cmd_bump(bump_args) != 0:
             return 1
-    if cmd_build(args) != 0:
-        return 1
-    return cmd_package(args)
+    return _build(args) or cmd_package(args)
 
 
 # ---------------------------------------------------------------- 入口
@@ -372,7 +395,9 @@ def build_parser() -> argparse.ArgumentParser:
     def add_build_flags(p):
         p.add_argument("--allow-dirty", action="store_true", help="允许脏工作区打包")
 
-    p_build = sub.add_parser("build", help="PyInstaller 打包")
+    sub.add_parser("test", help="运行单元测试").set_defaults(func=cmd_test)
+
+    p_build = sub.add_parser("build", help="测试通过后用 PyInstaller 打包")
     add_build_flags(p_build)
     p_build.set_defaults(func=cmd_build)
 
@@ -383,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_publish.add_argument("--notes", default="", help="Release 说明")
     p_publish.set_defaults(func=cmd_publish)
 
-    p_all = sub.add_parser("all", help="bump(可选) -> build -> package")
+    p_all = sub.add_parser("all", help="测试 -> 可选升版 -> 构建 -> 压缩")
     p_all.add_argument("version", nargs="?", help="新版本号，可选")
     add_build_flags(p_all)
     p_all.set_defaults(func=cmd_all)
