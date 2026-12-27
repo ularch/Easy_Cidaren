@@ -16,7 +16,7 @@
 - 从1.5.4版本后，本项目开始大量采用vibe coding，并且再次开源
 - 请勿宣传本软件，请勿滥用本软件，低调使用，且用且珍惜，切记，此类型脚本官方可以很轻松的封堵！！
 - 本脚本仅供个人学习使用，请勿用于商业用途
-- 有问题请前往[讨论区](https://github.com/ularch/Easy_Cidaren/discussions)，发现bug请提交[Issue](https://github.com/ularch/Easy_Cidaren/issues)（请使用模板格式提交，上传完整log日志，否则不予处理）
+- 有问题请前往[讨论区](https://github.com/ularch/Easy_Cidaren/discussions)，发现 bug 请按模板提交 [Issue](https://github.com/ularch/Easy_Cidaren/issues)。只附与问题相关的日志片段，先删除登录凭据、姓名和学号等个人信息。请勿上传 `token.txt`、`capture.log` 或整个程序目录。
 
 ## 功能简介
 
@@ -170,6 +170,20 @@ pip install -r requirements.txt
 1. 双击运行 `点我运行.exe`弹出cmd页面
 2. 运行过程中全程不要关闭cmd（黑色页面）
 3. 后续与使用软件相同
+
+### 本地数据与升级
+
+| 运行方式 | 数据目录 |
+| --- | --- |
+| 从源码运行 | 项目下的 `runtime/` |
+| Windows 发行版 | `%LOCALAPPDATA%\Easy_Cidaren\` |
+| 发行版未设置 `LOCALAPPDATA` 时 | 用户主目录下的 `.Easy_Cidaren/` |
+
+目录下的 `config/` 保存个人设置、答案库、词表池、错题记录和查词缓存，`logs/` 保存运行日志。备份前请先关闭程序。不要将整个数据目录上传到公开仓库或问题反馈中。
+
+源码运行时会沿用原项目 `config/` 中的设置和已有记录。个人设置按字段覆盖默认值，答案库、词表池和错题记录首次保存后优先读取新目录中的文件。旧文件保留。旧版发行包若解压在另一个目录，程序不会自动搜索该目录。升级前请备份旧包中的 `_internal/config/`，避免覆盖历史记录。
+
+发行版初始数据来自 `config/defaults/`。仅在确认需要对外发布某项初始数据时修改这个目录。
 
 ## 支持项目
   <a href="https://afdian.com/a/ularch"><img width="200" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.png" alt=""></a>
