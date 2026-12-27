@@ -9,6 +9,7 @@ from log.log import Log
 main_logger = Log("fetch_token_main")
 
 proxy = ProxyManager()
+mitm = None
 main_logger.logger.info("")
 
 try:
@@ -58,22 +59,18 @@ try:
     main_logger.logger.info("请打开 PC 微信并访问授权链接...")
     main_logger.logger.info("程序将持续运行以监听 UserToken 更新，按 Ctrl+C 可退出程序\n")
 
-    # 持续运行，直到用户手动中断
-    try:
-        mitm.wait()
-    except KeyboardInterrupt:
-        pass
-
+    mitm.wait()
 except KeyboardInterrupt:
     main_logger.logger.warning("用户中断")
-    if 'mitm' in locals():
-        mitm.terminate()
-        try:
-            mitm.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            mitm.kill()
-            mitm.wait()
-
 finally:
-    proxy.disable_proxy()
+    try:
+        if mitm is not None and mitm.poll() is None:
+            mitm.terminate()
+            try:
+                mitm.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                mitm.kill()
+                mitm.wait(timeout=3)
+    finally:
+        proxy.disable_proxy()
     main_logger.logger.info("已完成，可关闭窗口。")

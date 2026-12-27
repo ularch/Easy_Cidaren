@@ -1,6 +1,5 @@
 import os
-import sys
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PyQt6 import QtCore, QtWidgets
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QMessageBox
 from PyQt6.QtCore import QThread, pyqtSignal
 from api.token_capture_service import TokenCaptureService
@@ -11,38 +10,30 @@ dialog_logger = Log("builtin_token").logger
 
 class TokenCaptureWorker(QThread):
     """工作线程：负责在后台调用 Token 捕获服务"""
-    token_captured = pyqtSignal(str)  # 捕获到 token 的信号
-    status_update = pyqtSignal(str)   # 状态更新信号
-    error_occurred = pyqtSignal(str)  # 错误信号
+    status_update = pyqtSignal(str)
 
     def __init__(self, fetch_token_path):
         super().__init__()
-        self.fetch_token_path = fetch_token_path
-        self.service = None
+        # 在 start() 前建立取消标志，避免用户立即关闭时丢失中止请求。
+        self.service = TokenCaptureService(fetch_token_path)
+        self.result = None
+        self.error = None
 
     def run(self):
-        """在线程中执行 token 捕获"""
         try:
-            # 创建后端服务实例
-            self.service = TokenCaptureService(self.fetch_token_path)
-            
-            # 调用后端服务，传入回调函数
-            # 注意：token 捕获成功后由 token_callback 通过信号通知主线程，
-            # 此处不再重复发射 token_captured 信号
-            self.service.start_capture(
-                status_callback=lambda msg: self.status_update.emit(msg),
-                token_callback=lambda token: self.token_captured.emit(token),
-                error_callback=lambda err: self.error_occurred.emit(err)
+            self.result = self.service.start_capture(
+                status_callback=self.status_update.emit,
+                error_callback=self._record_error,
             )
-            
-        except Exception as e:
-            dialog_logger.error(f"捕获线程发生异常: {e}", exc_info=True)
-            self.error_occurred.emit(f"发生错误: {str(e)}")
+        except Exception as exc:
+            dialog_logger.exception("捕获线程发生异常")
+            self.error = f"发生错误: {exc}"
+
+    def _record_error(self, message):
+        self.error = message
 
     def stop(self):
-        """停止工作线程"""
-        if self.service:
-            self.service.stop()
+        self.service.stop()
 
 
 class BuiltinTokenDialog(QDialog):
@@ -54,8 +45,8 @@ class BuiltinTokenDialog(QDialog):
         super().__init__(parent)
         self.fetch_token_path = fetch_token_path
         self.worker = None
-        self.captured_token = None
-        self._processing_token = False
+        self._stopping = False
+        self._close_pending = False
         self.setup_ui()
         dialog_logger.info("内置 Token 对话框已创建")
         
@@ -134,6 +125,8 @@ class BuiltinTokenDialog(QDialog):
     
     def start_capture(self):
         """开始捕获 token"""
+        if self.worker is not None:
+            return
         if not self.fetch_token_path or not os.path.exists(self.fetch_token_path):
             dialog_logger.error(f"fetch_token 路径不存在: {self.fetch_token_path}")
             QMessageBox.warning(self, "错误", "fetch_token 路径不存在！")
@@ -143,8 +136,8 @@ class BuiltinTokenDialog(QDialog):
         
         # 清空之前的状态
         self.status_browser.clear()
-        self.captured_token = None
-        self._processing_token = False
+        self._stopping = False
+        self._close_pending = False
         
         # 禁用开始按钮，启用停止按钮
         self.start_button.setEnabled(False)
@@ -154,84 +147,58 @@ class BuiltinTokenDialog(QDialog):
         # 创建工作线程
         self.worker = TokenCaptureWorker(self.fetch_token_path)
         self.worker.status_update.connect(self.append_status)
-        self.worker.token_captured.connect(self.on_token_captured)
-        self.worker.error_occurred.connect(self.on_error)
+        self.worker.finished.connect(self._worker_finished)
         self.worker.start()
-        
-        dialog_logger.info("捕获线程已启动")
-        self.append_status("开始捕获流程...")
-    
-    def _stop_worker_safely(self):
-        """安全停止捕获线程（可重复调用）"""
-        if self.worker and self.worker.isRunning():
-            dialog_logger.info("正在停止捕获线程")
-            self.worker.stop()
-            self.worker.quit()
-            self.worker.wait()
-            dialog_logger.info("捕获线程已停止")
-    
+        self.append_status("捕获线程已启动...")
+
     def stop_capture(self):
-        """停止捕获"""
-        dialog_logger.info("点击停止捕获按钮")
-        if self.worker and self.worker.isRunning():
-            self.append_status("正在停止捕获...")
-        self._stop_worker_safely()
-        self.reset_buttons()
-    
-    def on_token_captured(self, token):
-        """token 捕获成功（主线程槽函数）"""
-        if self._processing_token:
-            dialog_logger.warning("收到重复的 token 捕获通知，忽略")
+        if self.worker is not None and not self._stopping:
+            self._stopping = True
+            self.stop_button.setEnabled(False)
+            self.append_status("正在停止，等待恢复系统代理…")
+            self.worker.stop()
+
+    @QtCore.pyqtSlot()
+    def _worker_finished(self):
+        worker = self.sender()
+        if worker is None or self.worker is not worker:
             return
-        self._processing_token = True
-        
-        dialog_logger.info(f"捕获到 token: {token[:8]}...")
-        self.captured_token = token
-        self.append_status(f"\nToken 已捕获！长度: {len(token)}")
-        
-        # 停止工作线程
-        self._stop_worker_safely()
-        
-        # 先关闭对话框，再通过信号通知主窗口，
-        # 避免在主窗口弹 QMessageBox 时形成嵌套模态对话框链（PyQt6 段错误高发场景）
-        dialog_logger.info("关闭对话框并通知主窗口")
-        self.reset_buttons()
-        self.accept()
-        self.captured.emit(token)
-    
-    def on_error(self, error_message):
-        """发生错误"""
-        dialog_logger.error(f"捕获过程发生错误: {error_message}")
-        self.append_status(f"\n错误: {error_message}")
-        QMessageBox.critical(self, "错误", f"捕获过程中发生错误:\n\n{error_message}")
-        self.reset_buttons()
-    
-    def reset_buttons(self):
-        """重置按钮状态"""
+        self.worker = None
+        worker.deleteLater()
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.close_button.setEnabled(True)
-    
+        # 先确认代理和后台进程已清理，再允许关闭、重试或登录。
+        if worker.service.cleanup_error:
+            QMessageBox.warning(self, "清理未完成", worker.service.cleanup_error)
+        if self._close_pending:
+            super().reject()
+        elif self._stopping:
+            self.append_status("已停止")
+        elif worker.error:
+            self.append_status(f"错误: {worker.error}")
+            QMessageBox.critical(self, "错误", worker.error)
+        elif worker.result and not worker.service.cleanup_error:
+            self.accept()
+            self.captured.emit(worker.result)
+        worker.result = None
+
+    def _defer_close(self):
+        if self.worker is None:
+            return False
+        self._close_pending = True
+        self.stop_capture()
+        return True
+
     def close_dialog(self):
-        """关闭对话框"""
-        dialog_logger.info("点击关闭按钮")
-        self._stop_worker_safely()
-        self.worker = None
-        dialog_logger.info("对话框已关闭")
-        self.accept()
-    
+        self.reject()
+
     def closeEvent(self, event):
-        """点击窗口 X 关闭时的处理：先安全停止捕获线程，避免 QThread 闪退"""
-        dialog_logger.info("收到窗口关闭事件（标题栏 X）")
-        self._stop_worker_safely()
-        self.worker = None
-        dialog_logger.info("对话框已关闭")
-        event.accept()
-    
+        if self._defer_close():
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
     def reject(self):
-        """Esc 键关闭时的处理：同样先停止捕获线程"""
-        dialog_logger.info("收到取消操作（Esc）")
-        self._stop_worker_safely()
-        self.worker = None
-        dialog_logger.info("对话框已关闭")
-        super().reject()
+        if not self._defer_close():
+            super().reject()

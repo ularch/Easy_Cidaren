@@ -60,12 +60,8 @@ class ProxyManager:
 
     def _get_linux_proxy_env(self):
         """获取 Linux 当前的代理环境变量"""
-        return {
-            'http_proxy': os.environ.get('http_proxy', ''),
-            'https_proxy': os.environ.get('https_proxy', ''),
-            'HTTP_PROXY': os.environ.get('HTTP_PROXY', ''),
-            'HTTPS_PROXY': os.environ.get('HTTPS_PROXY', ''),
-        }
+        return {key: os.environ.get(key) for key in
+                ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')}
 
     def _get_windows_proxy_settings(self):
         """获取 Windows 当前的代理设置"""
@@ -211,8 +207,10 @@ class ProxyManager:
             services = self._get_network_services()
 
             # 保存当前代理设置
-            for service in services:
-                self.original_settings[service] = self._get_proxy_info(service)
+            saved = {service: self._get_proxy_info(service) for service in services}
+            if any(settings is None for settings in saved.values()):
+                raise RuntimeError("无法备份网络服务的原代理设置，已取消操作")
+            self.original_settings = saved
 
             # 设置新代理
             for service in services:
@@ -230,15 +228,15 @@ class ProxyManager:
             self._ensure_windows_mitm_cert()
 
             # 保存当前代理设置
-            self.original_settings['windows'] = self._get_windows_proxy_settings()
+            previous = self._get_windows_proxy_settings()
+            if previous is None:
+                raise RuntimeError("无法读取原代理设置，已取消操作")
+            self.original_settings['windows'] = previous
 
             # 设置新代理
             proxy_server = f"{host}:{port}"
-            self._set_windows_proxy_settings(
-                enabled=True,
-                server=proxy_server,
-                override="<local>"
-            )
+            if not self._set_windows_proxy_settings(enabled=True, server=proxy_server):
+                raise RuntimeError("修改系统代理失败")
             proxy_logger.logger.info(f"已设置系统代理: {proxy_server}")
 
         elif self.os == "Linux":
@@ -255,76 +253,39 @@ class ProxyManager:
             proxy_logger.logger.info(f"已设置代理环境变量: {proxy_url}")
 
     def disable_proxy(self):
-        proxy_logger.logger.info("恢复原代理设置...")
-
+        """只还原有备份的设置。某个服务恢复失败时，继续处理其余服务并报告失败。"""
+        if not self.original_settings:
+            return
         if self.os == "Darwin":
+            failures = []
             for service, settings in self.original_settings.items():
-                if settings is None:
-                    continue
-
-                # 恢复 HTTP 代理 - 关键：只看 enabled 状态
-                if settings['web_enabled']:
-                    # 原来是启用的，恢复原配置
-                    if settings['web_host'] and settings['web_port']:
-                        subprocess.run(
-                            ["networksetup", "-setwebproxy", service,
-                             settings['web_host'], settings['web_port']],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-                        )
-                else:
-                    # 原来是关闭的，确保关闭
-                    subprocess.run(
-                        ["networksetup", "-setwebproxystate", service, "off"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-                    )
-
-                # 恢复 HTTPS 代理 - 关键：只看 enabled 状态
-                if settings['secure_enabled']:
-                    # 原来是启用的，恢复原配置
-                    if settings['secure_host'] and settings['secure_port']:
-                        subprocess.run(
-                            ["networksetup", "-setsecurewebproxy", service,
-                             settings['secure_host'], settings['secure_port']],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-                        )
-                else:
-                    # 原来是关闭的，确保关闭
-                    subprocess.run(
-                        ["networksetup", "-setsecurewebproxystate", service, "off"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-                    )
-
+                for name, kind in (("web", "webproxy"), ("secure", "securewebproxy")):
+                    host, port = settings[name + '_host'], settings[name + '_port']
+                    enabled = settings[name + '_enabled']
+                    commands = []
+                    if host and port:
+                        commands.append(["networksetup", "-set" + kind, service, host, port])
+                    elif enabled:
+                        failures.append(service)
+                    if not enabled:
+                        commands.append(["networksetup", "-set" + kind + "state", service, "off"])
+                    for cmd in commands:
+                        try:
+                            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           check=True, timeout=5)
+                        except (OSError, subprocess.SubprocessError):
+                            failures.append(service)
+            if failures:
+                raise RuntimeError("未能恢复部分网络服务的代理设置")
         elif self.os == "Windows":
-            if 'windows' in self.original_settings:
-                settings = self.original_settings['windows']
-
-                if settings is None:
-                    # 如果读取失败，直接关闭代理
-                    self._set_windows_proxy_settings(enabled=False, server="")
-                else:
-                    # 恢复原始设置
-                    self._set_windows_proxy_settings(
-                        enabled=settings['enabled'],
-                        server=settings['server'],
-                        override=settings['override']
-                    )
-
-                proxy_logger.logger.info("已恢复原始代理设置")
-
+            saved = self.original_settings.get('windows')
+            if not saved or not self._set_windows_proxy_settings(**saved):
+                raise RuntimeError("未能恢复 Windows 原代理设置")
         elif self.os == "Linux":
-            if 'linux_env' in self.original_settings:
-                original_env = self.original_settings['linux_env']
-
-                # 恢复或删除环境变量
-                for key in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']:
-                    if original_env[key]:
-                        # 原来有值，恢复它
-                        os.environ[key] = original_env[key]
-                    else:
-                        # 原来没有值，删除它
-                        if key in os.environ:
-                            del os.environ[key]
-
-                proxy_logger.logger.info("已恢复原始代理环境变量")
-
+            for key, value in self.original_settings.get('linux_env', {}).items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.original_settings.clear()
         proxy_logger.logger.info("代理已恢复")
