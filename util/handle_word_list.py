@@ -1,7 +1,5 @@
-from pathlib import Path
-
 from log.log import Log
-from util.storage import data_path, update_object
+from util.storage import data_path, legacy_data, update_object
 
 from api.response import InvalidResponseError, decode_data
 
@@ -27,7 +25,10 @@ def handle_word_result(public_info) -> dict:
     if getattr(public_info, '_self_learn_pool', True):
         try:
             path = data_path(public_info.path, 'word_pool.json')
-            update_object(path, public_info.word_dict, Path(public_info.path) / 'config/word_pool.json')
+            pending = getattr(public_info, 'pending_words', {})
+            pending.update(word_dict)
+            update_object(path, pending, legacy_data(public_info.path, path.name))
+            pending.clear()
         except (OSError, ValueError, TypeError) as exc:
             Log("word_pool").warning(f"保存词表池失败，本次变更仅保存在内存中: {exc}")
     return data

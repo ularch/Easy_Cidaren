@@ -20,6 +20,7 @@ from api.login import verify_token
 from api.basic_api import get_self_study_tasks
 from api.main_api import get_class_task
 from util.basic_util import get_all_task, check_task_window, format_task_time
+from util.migration import migrate_directory
 from log.log import set_log_token
 from api.geuuid import get_uuid
 
@@ -253,6 +254,7 @@ class UiMainWindow(QMainWindow):
         self.action_about = QtGui.QAction(parent=MainWindow)
         self.action_about.setObjectName("action_about")
         self.menu.addAction(self.action)
+        self.action_migrate = self.menu.addAction("迁移旧版数据...")
         self.menu.triggered[QAction].connect((self.open_settings))
         self.menu_2.addAction(self.action_4)
         self.menu_2.addSeparator()
@@ -802,6 +804,37 @@ class UiMainWindow(QMainWindow):
         if m.text() == "首选项...":
             self.settings = view.setting.Ui_Form(self.public_info)
             self.settings.show()
+
+        elif m is self.action_migrate:
+            self.import_legacy_data()
+
+    def import_legacy_data(self):
+        if self.task_worker is not None or self._close_pending:
+            return
+        title = "迁移旧版数据"
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "选择旧版 _internal/config 或备份的 config 目录")
+        if not folder:
+            return
+        message = ("请确认来源可信且其他实例已关闭。将合并设置、答案库、词表池和错题，"
+                   "已有个人记录优先。导入有变更时程序将关闭，请重新启动。继续吗？")
+        if QMessageBox.question(self, title, message, QMessageBox.StandardButton.Yes |
+                                QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            report = migrate_directory(self.root_path, folder)
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, title, str(exc) if isinstance(exc, ValueError) else "无法访问所选目录")
+            return
+        summary = "\n".join(f"{name}  {status}" for name, status in report.items())
+        changed = '已导入' in report.values()
+        if changed:
+            summary += "\n请重新启动程序。"
+        if any(status.startswith('失败') for status in report.values()):
+            QMessageBox.warning(self, title, summary + "\n请备份并检查失败的文件后重试。")
+        else:
+            QMessageBox.information(self, title, summary)
+        if changed:
+            self.close()
 
     def open_helper(self, m):
         """

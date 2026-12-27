@@ -27,6 +27,25 @@ def _key(mode, content, remark):
     return json.dumps([mode, norm_text(content), norm_text(remark)], ensure_ascii=False)
 
 
+def merge_memory(current, incoming):
+    """旧键可能有碰撞，以完整题干识别同题。已有纠正优先，不拼接不同答案。"""
+    result = current.copy()
+    seen = set(current)
+    for layer in (current, incoming):
+        for entry in layer.values():
+            if (not isinstance(entry, dict) or type(entry.get('mode')) is not int
+                    or not isinstance(entry.get('content'), str)
+                    or not isinstance(entry.get('remark'), str)
+                    or not isinstance(entry.get('answers'), list)
+                    or not all(isinstance(a, str) for a in entry['answers'])):
+                raise ValueError('错题记录格式错误')
+            key = _key(entry['mode'], entry['content'], entry['remark'])
+            if layer is incoming and key not in seen:
+                result[key] = {k: entry[k] for k in ('mode', 'content', 'remark', 'answers', 'updated') if k in entry}
+            seen.add(key)
+    return result
+
+
 def load_memory(force=False):
     global _memory
     with _lock:

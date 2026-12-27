@@ -2,7 +2,7 @@ from pathlib import Path
 from copy import copy
 
 from log.log import Log
-from util.storage import data_path, read_object, update_object
+from util.storage import data_path, load_resource, merge_pool, read_object, update_object
 
 
 def _normalize_interval(min_time, max_time):
@@ -48,12 +48,8 @@ class PublicInfo:
         self.clear_task_list()
         self._reset_task()
         # 中文释义 -> 英文短语映射(用于汉译英术语课程)
-        self.word_dict = {}
-        # 跨进程加载历史词表(全局词表池, mode 73 兜底跨单元前缀单词)
-        try:
-            self.word_dict = read_object(data_path(path, 'word_pool.json'), Path(path) / 'config/word_pool.json')
-        except (OSError, ValueError) as exc:
-            Log("public_info").warning(f"加载词表池失败: {exc}")
+        self.word_dict = load_resource(path, 'word_pool.json', merge_pool, Log("public_info").warning)
+        self.pending_words = {}  # 跨任务共享，写入失败后下次重试
         Log("public_info").logger.info("公共组件初始化成功")
 
     def reset_counts(self):

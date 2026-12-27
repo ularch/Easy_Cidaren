@@ -2,7 +2,7 @@ import threading
 from pathlib import Path
 
 from log.log import Log
-from util.storage import atomic_write_json, data_path, read_object
+from util.storage import atomic_write_json, data_path, legacy_data, load_resource, merge_answers, read_object
 
 answer_lib_logger = Log('answer_lib')
 
@@ -17,11 +17,8 @@ def _lib_path():
 
 
 def _read_library():
-    legacy = Path(__file__).resolve().parents[1] / 'config' / LIB_FILE
-    data = read_object(_lib_path(), legacy)
-    if not isinstance(data.get(WORD_KEY, {}), dict):
-        raise ValueError('单词答案格式错误')
-    return data
+    root = Path(__file__).resolve().parents[1]
+    return load_resource(root, LIB_FILE, merge_answers, answer_lib_logger.error)
 
 
 def load_lib(force=False):
@@ -57,7 +54,7 @@ def lookup_word(word_zh):
 
 def _add(word_zh, values, *, words):
     global _lib
-    if not word_zh or not values:
+    if not word_zh or not values or (not words and word_zh == WORD_KEY):
         return
     if isinstance(values, str):
         values = [values]
@@ -67,19 +64,16 @@ def _add(word_zh, values, *, words):
     with _lock:
         try:
             # 从最后一次成功保存的文件生成新快照。写入失败时缓存保持不变，允许重试。
-            candidate = _read_library()
+            root = Path(__file__).resolve().parents[1]
+            personal = read_object(_lib_path(), legacy_data(root, LIB_FILE))
+            candidate = merge_answers(personal, {})
             entries = candidate.setdefault(WORD_KEY, {}) if words else candidate
             previous = entries.get(word_zh, [])
-            if not isinstance(previous, list):
-                previous = [previous]
-            updated = list(previous)
-            for item in additions:
-                if item not in updated:
-                    updated.append(item)
+            updated = list(dict.fromkeys(previous + additions))
             if updated != previous:
                 entries[word_zh] = updated
                 atomic_write_json(_lib_path(), candidate)
-            _lib = candidate
+            _lib = _read_library()
         except (OSError, ValueError, TypeError) as exc:
             answer_lib_logger.error(f"保存答案库失败: {exc}")
 

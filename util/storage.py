@@ -62,3 +62,58 @@ def update_object(path, changes, fallback=None):
         data.update(changes)
         atomic_write_json(path, data)
         return data
+
+
+def legacy_data(root, name):
+    """源码旧目录可含个人记录。发行包中的同名目录只提供只读默认资源。"""
+    if not getattr(sys, 'frozen', False):
+        return Path(root) / 'config' / name
+
+
+def merge_answers(primary, extra):
+    """保持个人候选顺序，分别合并短语与单词，不修改输入。"""
+    result = {}
+    for layer in (primary, extra):
+        words = layer.get('_word_answers', {})
+        if not isinstance(words, dict):
+            raise ValueError('单词答案格式错误')
+        for key, values in layer.items():
+            if key == '_word_answers':
+                result.setdefault(key, {})
+            else:
+                _append_answers(result, key, values)
+        for key, values in words.items():
+            _append_answers(result['_word_answers'], key, values)
+    return result
+
+
+def _append_answers(target, key, values):
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ValueError('答案必须为字符串或字符串列表')
+    entries = target.setdefault(key, [])
+    for value in values:
+        if value not in entries:
+            entries.append(value)
+
+
+def merge_pool(primary, extra):
+    if not all(isinstance(v, str) for layer in (primary, extra) for v in layer.values()):
+        raise ValueError('词表池条目格式错误')
+    return primary | {k: v for k, v in extra.items() if k not in primary}
+
+
+def load_resource(root, name, merge, warn):
+    """按层容错。加载失败只跳过当前层，不用容错结果回写个人文件。"""
+    base = Path(root) / 'config'
+    paths = [data_path(root, name), base / name]
+    if not getattr(sys, 'frozen', False):
+        paths.append(base / 'defaults' / name)
+    result = {}
+    for path in paths:
+        try:
+            result = merge(result, read_object(path))
+        except (OSError, ValueError, RecursionError) as exc:
+            warn(f'加载 {name} 失败，跳过该层数据 ({type(exc).__name__})')
+    return result

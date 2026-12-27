@@ -2,6 +2,7 @@ from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
 import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,6 +40,34 @@ class ReleasePrivacyTests(unittest.TestCase):
             (internal / name).write_bytes(data)
         shutil.copyfile(self.version_file, internal / "version.txt")
 
+
+    def test_reviewed_resources_and_rejection_of_unreviewed_changes(self):
+        files = bundle_policy._defaults(self.root, "1.7.0")
+        answers = json.loads(files["config/answer_lib.json"])
+        pool = json.loads(files["config/word_pool.json"])
+        self.assertEqual((len(answers), len(answers["_word_answers"]), len(pool)), (339, 371, 388))
+        self.assertEqual(answers["宣誓"], ["take/swear an oath", "swear an oath"])
+        self.assertNotIn("", pool)
+        for name in ("answer_lib.json", "word_pool.json"):
+            path = self.root / "config/defaults" / name
+            original = path.read_bytes()
+            path.write_bytes(b'{"private": "local"}')
+            with self.assertRaisesRegex(ValueError, "快照审核"):
+                bundle_policy._defaults(self.root, "1.7.0")
+            path.write_bytes(original)
+
+    def test_legacy_source_changes_require_review(self):
+        # 只检查 Git 索引的对象 ID，不读取开发机的运行记录，也不自动同步。
+        root = Path(__file__).resolve().parents[1]
+        if not (root / ".git").exists():
+            self.skipTest("源码归档没有 Git 索引")
+        reviewed = {
+            "config/answer_lib.json": "a823f2e40586c279c4f31b46fe9aab1bbf909513",
+            "config/word_pool.json": "f339fbe7a75bb47407bdc934511c043863c0d1e3",
+        }
+        for name, expected in reviewed.items():
+            actual = subprocess.check_output(["git", "rev-parse", ":" + name], cwd=root, text=True)
+            self.assertEqual(actual.strip(), expected, f"{name} 有未审核变更，请按 README 检查发行增量")
 
     def test_bump_rolls_back_version_resource_if_config_save_fails(self):
         config = self.root / "config/config.json"

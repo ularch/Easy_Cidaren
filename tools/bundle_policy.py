@@ -1,5 +1,6 @@
 """PyInstaller 与发布脚本共用的资源清单和运行时文件检查。构建数据只用标准库，校验 EXE 时使用 PyInstaller 自带的 pefile。"""
 
+import hashlib
 import json
 import stat
 from pathlib import Path, PurePosixPath
@@ -27,6 +28,17 @@ CONFIG_KEYS = {
 }
 
 
+# 仅在逐项审核公开增量后更新。使用规范化 JSON，忽略缩进及系统换行差异。
+PUBLIC_SNAPSHOTS = {
+    "answer_lib.json": "3abc69416a308cc0f94852955301bff7c778e9945b95b2c41d865ee8a30687c8",
+    "word_pool.json": "1d72347e6d7b33535626db26d975edc97a579bf321083627b07f5e1df596045e",
+}
+
+
+def snapshot_digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def _defaults(root: Path, version: str):
     """发布资源只来自受版本管理的初始快照，不从开发者运行数据取值。"""
     result = {}
@@ -44,6 +56,8 @@ def _defaults(root: Path, version: str):
             if data.keys() != CONFIG_KEYS - {"version", "know_version"} or data["music_path"]:
                 raise ValueError("发行默认设置字段不完整或含有本机信息")
             data.update(version=version, know_version=version)
+        elif snapshot_digest(data) != PUBLIC_SNAPSHOTS.get(name):
+            raise ValueError(f"发行资源未通过快照审核: {name}")
         result[f"config/{name}"] = (json.dumps(data, ensure_ascii=False, indent=2,
                                                 allow_nan=False) + "\n").encode("utf-8")
     return result
