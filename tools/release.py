@@ -287,6 +287,9 @@ def _build(args) -> int:
     else:
         print("[警告] 未找到 UPX，spec 中的 upx=True 不会生效，产物会偏大")
 
+    if (APP_DIR / 'runtime').exists():
+        return _fail(f"重新打包会清空输出目录，请先备份并移出 {APP_DIR / 'runtime'}")
+
     # 4) 清理 build/ 再打包
     shutil.rmtree(ROOT / "build", ignore_errors=True)
     result = subprocess.run(

@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -18,8 +17,8 @@ class PublicResourceTests(unittest.TestCase):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = base / 'new/_internal'
         self.bundle = self.root / 'config'
-        self.data = base / 'profile/Easy_Cidaren/config'
-        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(base / 'profile')))
+        self.data = self.root.parent / 'runtime/config'
+        self.enterContext(patch.object(sys, 'executable', str(self.root.parent / 'Easy_Cidaren.exe')))
         self.enterContext(patch.object(sys, 'frozen', True, create=True))
         self.enterContext(patch.object(answer_lib, '__file__', str(self.root / 'util/module.py')))
         self.enterContext(patch.object(answer_lib, '_lib', None))

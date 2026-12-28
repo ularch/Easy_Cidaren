@@ -8,6 +8,31 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = '_internal/build-manifest.json'
+
+
+def source_digest(root):
+    """对实际应用源码及构建输入取摘要，同版本未提交修改也会导致旧包失效。"""
+    paths = [root / name for name in ('main.py', 'main.patched.spec', 'requirements.txt',
+                                       'tools/bundle_policy.py', 'version.txt', 'LICENSE')]
+    for folder in ('api', 'view', 'util', 'answer_questions', 'decryptencrypt', 'publicInfo', 'log'):
+        paths.extend((root / folder).rglob('*.py'))
+    paths.extend((root / 'config/defaults').glob('*.json'))
+    for folder in ('assets', 'get token'):
+        paths.extend(root / folder / name for name in RESOURCES[folder])
+    return snapshot_digest({p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                            for p in paths if p.is_file()})
+
+
+def write_manifest(app, source, paths):
+    """只登记本次 COLLECT 列出的文件，不吸收目录中意外出现的个人文件。"""
+    files = {}
+    for path in paths:
+        name = Path(path).as_posix()
+        _check_name(name)
+        files[name] = hashlib.sha256((app / name).read_bytes()).hexdigest()
+    with (app / MANIFEST).open('x', encoding='utf-8') as stream:
+        json.dump(dict(source=source, files=files), stream, sort_keys=True)
 
 # 这些目录会出现在运行中的应用里，不允许递归复制。新增资源时逐项登记。
 RESOURCES = {
@@ -135,6 +160,8 @@ def _check_contents(files, prefix, expected_version):
     required = {"easy_cidaren.exe": "Easy_Cidaren.exe", "version.txt": "_internal/version.txt"}
     required.update({f"config/{name}": "_internal/config/" + name for name in RESOURCES["config"]})
     selected = {}
+    actual = {}
+    manifest = None
     seen = set()
     for name, read in files:
         relative = _check_name(name)
@@ -142,10 +169,21 @@ def _check_contents(files, prefix, expected_version):
         if key in seen:
             raise ValueError(f"发布路径重复: {name}")
         seen.add(key)
+        local = name[len(prefix):]
+        if local == MANIFEST:
+            manifest = json.loads(read())
+        else:
+            if local != 'Easy_Cidaren.exe' and not local.startswith('_internal/'):
+                raise ValueError(f'发布目录含额外文件: {name}')
+            actual[local] = hashlib.sha256(read()).hexdigest()
         if relative in required:
             if name != prefix + required[relative]:
                 raise ValueError(f"发布文件路径错误: {name}")
             selected[relative] = read
+    if not isinstance(manifest, dict) or manifest.get('source') != source_digest(ROOT):
+        raise ValueError('缺少构建清单或源码已变更，请重新构建')
+    if manifest.get('files') != actual:
+        raise ValueError('发行文件与构建清单不一致，存在新增、缺失或修改的文件')
     missing = required.keys() - selected.keys()
     if missing:
         raise ValueError("缺少发布文件: " + ", ".join(sorted(missing)))

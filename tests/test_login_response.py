@@ -114,6 +114,14 @@ class LoginSlotTests(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def wait_login(self, window):
+        from PyQt6.QtTest import QTest
+        for _ in range(300):
+            if window.account_worker is None:
+                return
+            QTest.qWait(10)
+        self.fail("login thread did not finish")
+
     def build_window(self):
         from publicInfo.publicInfo import PublicInfo
         from view.main_window import UiMainWindow
@@ -127,7 +135,8 @@ class LoginSlotTests(unittest.TestCase):
         window.token_input.setText("some-token")
         with patch("view.main_window.verify_token", side_effect=RuntimeError("boom")), \
                 patch("view.main_window.QMessageBox.warning") as warning:
-            window.token_login()  # 不应该抛出
+            window.token_login()
+            self.wait_login(window)  # 不应该抛出
         self.assertIn("未预期错误", window.warn_info.text())
         self.assertTrue(warning.called)
 
@@ -136,6 +145,7 @@ class LoginSlotTests(unittest.TestCase):
         window.token_input.setText("some-token")
         with patch("view.main_window.verify_token", return_value=NEED_VERIFY):
             window.token_login()
+            self.wait_login(window)
         self.assertIn("安全验证", window.warn_info.text())
 
     def test_bad_shape_code_has_its_own_hint(self):
@@ -143,6 +153,7 @@ class LoginSlotTests(unittest.TestCase):
         window.token_input.setText("some-token")
         with patch("view.main_window.verify_token", return_value=BAD_SHAPE):
             window.token_login()
+            self.wait_login(window)
         self.assertIn("格式已变更", window.warn_info.text())
 
     def test_empty_token_is_rejected_without_network(self):
@@ -150,6 +161,7 @@ class LoginSlotTests(unittest.TestCase):
         window.token_input.setText("   ")
         with patch("view.main_window.verify_token") as verify:
             window.token_login()
+            self.wait_login(window)
         verify.assert_not_called()
         self.assertIn("请输入token", window.warn_info.text())
 

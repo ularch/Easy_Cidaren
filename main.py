@@ -11,8 +11,29 @@ _venv_bin = os.path.dirname(sys.executable)
 if _venv_bin and _venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
     os.environ["PATH"] = _venv_bin + os.pathsep + os.environ.get("PATH", "")
 
-from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+if __name__ == '__main__':
+    from util.instance import instance_lock
+    from util.storage import check_writable
+
+    app = QApplication(sys.argv)
+    path = os.path.dirname(__file__)
+    try:
+        release_instance = instance_lock(path)
+    except OSError:
+        QMessageBox.warning(None, "Easy Cidaren", "无法创建实例锁，请检查软件目录和系统权限。")
+        sys.exit(1)
+    if release_instance is None:
+        QMessageBox.warning(None, "Easy Cidaren", "此目录的程序已在运行，请勿重复启动。")
+        sys.exit(0)
+    app.aboutToQuit.connect(release_instance)
+    try:
+        check_writable(path)
+    except OSError:
+        QMessageBox.warning(None, "目录不可写", "无法写入 runtime 目录，设置、学习记录或日志可能无法保存。"
+                            "请将整个软件文件夹移到有写入权限的位置后再运行。")
 
 from answer_questions.answer_questions import answer, guess_answer, jump_read, submit
 from api.basic_api import get_all_unit, get_unit_words, get_book_all_words
@@ -342,12 +363,10 @@ class TaskWorker(QThread):
 
 if __name__ == '__main__':
     main.logger.info("初始化主页面")
-    path = os.path.dirname(__file__)
     main.logger.info("初始化公共组件")
     public_info = PublicInfo(path)
     main.logger.info(f"当前版本号：{public_info.version}")
 
-    app = QApplication(sys.argv)
     if not public_info.read:
         main.logger.info("显示首次使用提示页面")
         import view.first_note
@@ -387,8 +406,12 @@ if __name__ == '__main__':
         update_thread.finished.connect(ui.on_update_finished)
         update_thread.start()
 
+        # 隐藏主窗口后，关闭独立的首选项或教程窗口不能提前结束事件循环。
+        app.setQuitOnLastWindowClosed(False)
+        ui.shutdown_ready.connect(app.quit, Qt.ConnectionType.QueuedConnection)
         app.exec()
     except Exception as e:
+        app.setQuitOnLastWindowClosed(True)
         main.logger.error(e)
         main.logger.error("程序异常")
         import view.error

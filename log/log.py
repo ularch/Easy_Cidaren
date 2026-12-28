@@ -10,7 +10,6 @@ from util.storage import runtime_root
 
 # 创建logs目录（如果不存在）
 log_dir = str(runtime_root(os.path.dirname(os.path.dirname(__file__))) / 'logs')
-os.makedirs(log_dir, exist_ok=True)
 
 
 # 清理旧的日志文件，只保留最近的200个
@@ -55,6 +54,15 @@ class _SafeFormatter(logging.Formatter):
         return _token_field.sub(r"\1[已隐藏]", text)
 
 
+def _log_handler():
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        return logging.FileHandler(log_filename, encoding="utf-8")
+    except OSError:
+        # 便携目录可能只读，不能因为日志无法创建而阻止启动。
+        return logging.NullHandler()
+
+
 def setup_logger():
     """
     配置日志格式和处理器
@@ -71,7 +79,7 @@ def setup_logger():
         datefmt="%Y-%m-%d %I:%M:%S"
     )
 
-    file_handler = logging.FileHandler(log_filename, encoding="utf-8")
+    file_handler = _log_handler()
     file_handler.setFormatter(formatter)
     logger_instance.addHandler(file_handler)
 
@@ -99,7 +107,7 @@ def get_file_logger(name):
             datefmt="%Y-%m-%d %I:%M:%S"
         )
         
-        file_handler = logging.FileHandler(log_filename, encoding="utf-8")
+        file_handler = _log_handler()
         file_handler.setFormatter(formatter)
         file_logger.addHandler(file_handler)
         

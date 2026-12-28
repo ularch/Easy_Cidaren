@@ -13,13 +13,23 @@ _write_lock = RLock()
 
 def runtime_root(root):
     if getattr(sys, 'frozen', False):
-        local = os.environ.get('LOCALAPPDATA')
-        return Path(local) / 'Easy_Cidaren' if local else Path.home() / '.Easy_Cidaren'
+        # onedir 包的资源在 _internal，个人数据跟随 EXE 所在目录。
+        root = Path(sys.executable).parent
     return Path(root).resolve() / 'runtime'
 
 
 def data_path(root, name):
     return runtime_root(root) / 'config' / name
+
+
+def check_writable(root):
+    """实际试写，避免只检查目录权限位而漏掉 Windows ACL。"""
+    for name in ('config', 'logs'):
+        folder = runtime_root(root) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=folder) as probe:
+            probe.write(b'1')
+            probe.flush()
 
 
 def read_object(path):
@@ -28,6 +38,8 @@ def read_object(path):
             data = json.load(stream)
     except FileNotFoundError:
         return {}
+    except RecursionError as exc:
+        raise ValueError(f'{Path(path).name} 嵌套过深') from exc
     if not isinstance(data, dict):
         raise ValueError(f'{Path(path).name} 的顶层数据必须是对象')
     return data
@@ -52,7 +64,11 @@ def atomic_write_text(path, text):
 
 
 def atomic_write_json(path, data):
-    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    except RecursionError as exc:
+        raise ValueError(f'{Path(path).name} 嵌套过深') from exc
+    atomic_write_text(path, text + '\n')
 
 
 def update_object(path, changes):

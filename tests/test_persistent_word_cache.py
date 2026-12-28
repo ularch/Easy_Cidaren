@@ -150,17 +150,13 @@ class CacheLocationTests(unittest.TestCase):
         with patch.object(Path, 'cwd', return_value=Path('/unrelated')):
             self.assertEqual(word_cache._cache_path(), expected)
 
-    def test_frozen_app_uses_local_app_data(self):
-        with patch.object(sys, 'frozen', True, create=True), \
-                patch.dict(os.environ, {'LOCALAPPDATA': '/user/local-data'}), \
-                patch.object(sys, 'executable', '/Program Files/Easy_Cidaren.exe'):
-            self.assertEqual(word_cache._cache_path(), Path('/user/local-data/Easy_Cidaren/config/word_cache.sqlite3'))
-
-    def test_frozen_app_falls_back_to_home(self):
-        with patch.object(sys, 'frozen', True, create=True), \
-                patch.dict(os.environ, {'LOCALAPPDATA': ''}), \
-                patch.object(Path, 'home', return_value=Path('/user/home')):
-            self.assertEqual(word_cache._cache_path(), Path('/user/home/.Easy_Cidaren/config/word_cache.sqlite3'))
+    def test_frozen_cache_follows_executable_regardless_of_profile(self):
+        folder = Path.cwd() / 'portable app'
+        for profile in ('/user/local-data', ''):
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': profile}), \
+                    patch.object(sys, 'executable', str(folder / 'Easy_Cidaren.exe')):
+                self.assertEqual(word_cache._cache_path(), folder / 'runtime/config/word_cache.sqlite3')
 
     def test_source_app_ignores_local_app_data(self):
         with patch.object(sys, 'frozen', False, create=True), \

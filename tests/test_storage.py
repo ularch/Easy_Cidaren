@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +11,7 @@ from unittest.mock import patch
 from publicInfo.publicInfo import PublicInfo
 from util import answer_lib, storage, word_cache, wrong_memory
 from util.handle_word_list import handle_word_result
+from util.instance import instance_lock
 
 
 class StorageTests(unittest.TestCase):
@@ -26,6 +29,63 @@ class StorageTests(unittest.TestCase):
             self.enterContext(patch.object(module, '__file__', str(self.root / 'util/module.py')))
         self.enterContext(patch.object(answer_lib, '_lib', None))
         self.enterContext(patch.object(wrong_memory, '_memory', None))
+
+    def test_lock_scoped_to_install_directory(self):
+        folder = self.root / 'original'
+        folder.mkdir()
+        release = instance_lock(folder)
+        try:
+            self.assertIsNone(instance_lock(folder))
+            self.assertFalse((folder / 'runtime/.instance.lock').exists())
+            copied = self.root / 'copy'
+            shutil.copytree(folder, copied)
+            (copied / 'runtime').mkdir(exist_ok=True)
+            old = copied / 'runtime/.instance.lock'
+            old.write_text(f'{os.getpid()}\npython\nother-computer\n')
+            release_copy = instance_lock(copied)
+            self.assertIsNotNone(release_copy)
+            release_copy()
+            self.assertTrue(old.exists())
+        finally:
+            release()
+        instance_lock(folder)()
+
+    def test_child_cannot_use_another_lock_after_temp_or_permission_change(self):
+        code = """import sys
+from util.instance import instance_lock
+from unittest.mock import patch
+with patch('tempfile.NamedTemporaryFile', side_effect=PermissionError):
+    release = instance_lock(sys.argv[1])
+    if release:
+        release()
+        sys.exit(1)
+"""
+        release = instance_lock(self.root)
+        self.addCleanup(release)
+        subprocess.run([sys.executable, '-c', code, str(self.root)], check=True,
+                       cwd=Path(__file__).resolve().parents[1], timeout=10,
+                       env=dict(os.environ, TEMP=str(self.root), TMP=str(self.root)))
+
+    def test_write_probe_checks_config_and_logs_without_leaving_files(self):
+        storage.check_writable(self.root)
+        for name in ('config', 'logs'):
+            self.assertEqual(list((self.root / 'runtime' / name).iterdir()), [])
+        with patch.object(storage, 'NamedTemporaryFile', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                storage.check_writable(self.root)
+
+    def test_excessive_nesting_rejected_on_load_and_save(self):
+        self.data.mkdir(parents=True)
+        path = self.data / 'config.json'
+        original = b'{"extra":' + b'[' * 5000 + b']' * 5000 + b'}'
+        path.write_bytes(original)
+        info = PublicInfo(self.root)
+        for action in (info.read_seen, lambda: info.ignore_version('2.0.0'),
+                       lambda: info.input_info(1, 2, 3, 4, True, 'gzip')):
+            with self.assertRaises(ValueError):
+                action()
+        self.assertFalse(info.read)
+        self.assertEqual(path.read_bytes(), original)
 
     def test_write_and_replace_failures_leave_no_temp_files(self):
         original = self.config.read_bytes()
@@ -133,8 +193,10 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(PublicInfo(self.root).word_dict, info.word_dict)
         self.assertEqual(json.loads(history.read_bytes()), info.word_dict)
 
-    def test_frozen_app_writes_to_per_user_directory_only(self):
+    def test_frozen_app_writes_beside_executable_only(self):
         local = self.root / 'profile'
+        app = self.root / 'portable'
+        self.enterContext(patch.object(sys, 'executable', str(app / 'Easy_Cidaren.exe')))
         (self.source / 'answer_lib.json').write_bytes(b'{"term":["old"]}')
         original = {p: p.read_bytes() for p in self.source.iterdir()}
         with patch.object(sys, 'frozen', True, create=True), patch.dict(os.environ, LOCALAPPDATA=str(local)):
@@ -146,8 +208,11 @@ class StorageTests(unittest.TestCase):
             info.get_word_list_result = {'data': {'word_list': []}}
             handle_word_result(info)
             self.assertTrue(PublicInfo(self.root).read)
+            with patch.object(sys, 'executable', str(self.root / 'second/Easy_Cidaren.exe')):
+                self.assertFalse(PublicInfo(self.root).read)
+        self.assertFalse(local.exists())
         self.assertEqual({p: p.read_bytes() for p in self.source.iterdir()}, original)
-        self.assertEqual({p.name for p in (local / 'Easy_Cidaren/config').iterdir()},
+        self.assertEqual({p.name for p in (app / 'runtime/config').iterdir()},
                          {'answer_lib.json', 'wrong_memory.json', 'config.json', 'word_pool.json'})
 
     def test_source_ignores_old_json_files_even_on_first_write(self):

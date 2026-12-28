@@ -127,7 +127,9 @@
 ### 直接使用软件
 
 1. 前往[release](https://github.com/ularch/Easy_Cidaren/releases/latest)下载最新版压缩包
-2. 解压后双击Easy_Cidaren.exe运行程序
+2. 解压到有写入权限的目录，双击 Easy_Cidaren.exe 运行。同一目录只允许一个实例运行。退出时若仍在检查更新，窗口会先隐藏，检查结束后即可重新启动。
+   - 个人设置和学习记录保存在 EXE 同级的 `runtime/config`，日志保存在 `runtime/logs`。同一目录里的不同账号共用这些数据。删除或更换目录前请备份 `runtime`，分享软件时请勿包含该目录。
+   - 登录或刷新任务列表时可点击“取消请求”。程序会等当前请求结束，丢弃结果并停止继续翻页。
 3. 获取 token (两种方法任选其一):
 
 **方法一：使用内置 token 获取工具（推荐）**

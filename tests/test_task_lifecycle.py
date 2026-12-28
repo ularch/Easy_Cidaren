@@ -159,6 +159,7 @@ class WindowTests(unittest.TestCase):
         self.window.token_input.setText("new")
         with patch.object(main_window, "verify_token", return_value=1):
             self.window.token_login()
+            self.wait_until(lambda: self.window.account_worker is None)
         self.assertEqual(self.window.user_info.text(), "未获取")
         self.assertEqual(self.window.token, "")
         self.assertFalse(self.info.course_id)
@@ -166,6 +167,111 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(request_header.class_task_request)
         self.assertNotIn("Usertoken", request_header.headers)
         self.assertFalse(self.window.batch_start.isEnabled())
+
+    def test_slow_login_does_not_block_or_apply_cancelled_result(self):
+        w = self.window
+        w.token_input.setText('fake')
+        entered, finish = threading.Event(), threading.Event()
+        threads = []
+
+        def verify(_):
+            threads.append(threading.get_ident())
+            entered.set()
+            finish.wait(3)
+            return {"data": {"user_info": {"course_id": "discard"}}}
+
+        with patch.object(main_window, 'verify_token', side_effect=verify) as check, \
+                patch.object(w, 'get_task_list') as refresh:
+            w.token_login()
+            try:
+                self.wait_until(entered.is_set)
+                self.assertNotEqual(threads[0], threading.get_ident())
+                self.assertFalse(w.login.isEnabled())
+                w.token_login()
+                w.stop_task.click()
+            finally:
+                finish.set()
+                self.wait_until(lambda: w.account_worker is None)
+            check.assert_called_once()
+            refresh.assert_not_called()
+            self.assertFalse(w.token)
+            self.assertTrue(w.login.isEnabled())
+
+    def test_close_during_paging_drops_results_and_stops_next_page(self):
+        w = self.window
+        w.show()
+        w.learn_task.setChecked(True)
+        entered, finish = threading.Event(), threading.Event()
+
+        def slow_page(info, page):
+            info.task_total_count = 40
+            entered.set()
+            finish.wait(3)
+
+        with patch.object(main_window, 'get_class_task', side_effect=slow_page) as get, \
+                patch.object(QMessageBox, 'warning') as warning:
+            w.get_task_list()
+            try:
+                self.wait_until(entered.is_set)
+                w.close()
+                self.assertTrue(w._close_pending)
+                self.assertIsNotNone(w.account_worker)
+            finally:
+                finish.set()
+                self.wait_until(lambda: w.account_worker is None)
+            get.assert_called_once()
+            warning.assert_not_called()
+            self.assertFalse(w.isVisible())
+
+    def test_update_only_close_hides_immediately(self):
+        w = self.window
+        ready = Mock()
+        w.shutdown_ready.connect(ready)
+        w.show()
+        w.settings = main_window.view.setting.Ui_Form(self.info)
+        w.settings.show()
+        w.use_introduction = main_window.view.introduce.Ui_Form()
+        w.use_introduction.show()
+        w.update_thread = Mock()
+        w.close()
+        self.assertFalse(w.isVisible())
+        self.assertFalse(w.settings.isVisible())
+        self.assertFalse(w.use_introduction.isVisible())
+        ready.assert_not_called()
+        w.on_update_finished()
+        ready.assert_called_once()
+
+    def test_pending_refresh_pauses_during_dialog_then_resumes(self):
+        w = self.window
+        with patch('view.builtin_token.BuiltinTokenDialog') as dialog, \
+                patch.object(w, '_start_account_worker') as start, \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as prompt:
+            def nested_loop():
+                QTest.qWait(30)
+                w.get_task_list()
+                w.on_builtin_token_captured('fresh')
+            dialog.return_value.exec.side_effect = nested_loop
+            w._refresh_timer.start(10)
+            w.open_builtin_token_dialog()
+            start.assert_not_called()
+            prompt.assert_called_once()
+            self.assertEqual(w.token_input.text(), 'fresh')
+            self.assertEqual(w.token, 'dummy')
+            self.wait_until(lambda: start.called)
+            start.assert_called_once()
+            w.account_worker = None
+
+    def test_new_login_does_not_resume_previous_accounts_refresh(self):
+        w = self.window
+        with patch('view.builtin_token.BuiltinTokenDialog') as dialog, \
+                patch.object(main_window, 'verify_token', return_value=1), \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.return_value.exec.side_effect = lambda: w.on_builtin_token_captured('fresh')
+            w._refresh_timer.start(500)
+            w.open_builtin_token_dialog()
+            self.wait_until(lambda: w.account_worker is None)
+            self.assertFalse(w._refresh_timer.isActive())
+            self.assertFalse(w.token)
 
     def test_refresh_failure_or_bad_rows_cannot_start_stale_tasks(self):
         self.window.self_study_task.setChecked(True)
@@ -175,6 +281,7 @@ class WindowTests(unittest.TestCase):
                     patch.object(QMessageBox, 'warning') as warning, \
                     patch.object(QMessageBox, 'question') as prompt:
                 self.window.get_task_list()
+                self.wait_until(lambda: self.window.account_worker is None)
                 self.window.start_batch()
                 warning.assert_called_once()
                 prompt.assert_not_called()
@@ -195,6 +302,7 @@ class WindowTests(unittest.TestCase):
         with patch.object(main_window, 'verify_token', return_value=response), \
                 patch.object(main_window, 'get_self_study_tasks', side_effect=list_units):
             self.window.token_login()
+            self.wait_until(lambda: self.window.account_worker is None)
         self.assertTrue(self.window.batch_start.isEnabled())
         self.assertEqual(self.info.task_list[0]['course_id'], "new-course")
         self.assertEqual(self.info.task_list[0]['task_type'], 3)

@@ -39,6 +39,17 @@ class ReleasePrivacyTests(unittest.TestCase):
         for name, data in bundle_policy._defaults(self.root, "1.0.0").items():
             (internal / name).write_bytes(data)
         shutil.copyfile(self.version_file, internal / "version.txt")
+        bundle_policy.write_manifest(self.app, bundle_policy.source_digest(self.root),
+                                     [p.relative_to(self.app) for p in self.app.rglob('*') if p.is_file()])
+
+    def test_same_version_modified_source_or_executable_blocks_release(self):
+        self.assertEqual(release.cmd_package(None), 0)
+        (self.root / 'main.py').write_text('changed', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            bundle_policy.check_archive(self.archive)
+        (self.root / 'main.py').unlink()
+        (self.app / 'Easy_Cidaren.exe').write_bytes(b'old')
+        self.assertEqual(release.cmd_package(None), 1)
 
 
     def test_reviewed_resources_and_rejection_of_unreviewed_changes(self):
@@ -188,7 +199,8 @@ class ReleasePrivacyTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_extra_runtime_directory_and_duplicate_config_are_blocked(self):
-        for name in ("runtime/config/answer_lib.json", "_internal/CONFIG/config.json"):
+        for name in ("runtime/config/answer_lib.json", "_internal/CONFIG/config.json",
+                     "backup/config/config.json", "notes.txt", "_internal/backup/config/config.json"):
             with self.subTest(name=name), patch.object(release.subprocess, "run") as run:
                 self.assertEqual(release.cmd_package(None), 0)
                 with ZipFile(self.archive, "a") as archive:

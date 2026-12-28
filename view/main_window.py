@@ -1,4 +1,5 @@
 import logging
+from copy import copy
 import os
 import sys
 import subprocess
@@ -24,7 +25,70 @@ from log.log import set_log_token
 from api.geuuid import get_uuid
 
 
+class AccountWorker(QtCore.QThread):
+    """一次登录验证或列表查询。仅 finished 后由主线程接收结果。"""
+    def __init__(self, *, candidate=None, info=None, choice=None):
+        super().__init__()
+        self.candidate = candidate
+        self.choice = choice
+        self.info = info
+        self.result = None
+        self.error = None
+        self.cancelled = threading.Event()
+
+    def cancel(self):
+        self.cancelled.set()
+
+    def run(self):
+        try:
+            if not self.cancelled.is_set():
+                self.result = verify_token(self.candidate) if self.candidate else self.fetch_tasks()
+        except Exception as exc:
+            self.error = exc
+
+    def fetch_tasks(self):
+        info = self.info
+        if self.choice == 3:
+            get_self_study_tasks(info)
+        else:
+            info._task_choices = self.choice
+            get_class_task(info, 1)
+            # 用第一页的总数确定上限，防止翻页过程中总数变化造成无休止的请求。
+            for page in range(2, (info.task_total_count + 9) // 10 + 1):
+                if self.cancelled.is_set():
+                    return []
+                if info.task_total_count <= (page - 1) * 10:
+                    break
+                get_class_task(info, page)
+            get_all_task(info)
+
+        # 先验证整批数据，再展示和启用任务操作。课程级字段只在自学条目缺失时补充。
+        tasks = []
+        for raw in info.task_list:
+            if not isinstance(raw, dict) or not isinstance(raw.get('task_name'), str) or not raw['task_name'].strip():
+                raise ValueError("任务数据缺少有效的任务名称")
+            task = dict(raw)
+            task['progress'] = task.get('progress') or 0
+            if not isinstance(task['progress'], (int, float)):
+                raise ValueError("任务进度格式错误")
+            if self.choice == 3:
+                course = info.self_study_course
+                task['task_type'] = 3
+                task['course_id'] = task.get('course_id') or course.get('course_id') or info.course_id
+                if course.get('free') is not None:
+                    task.setdefault('free', course['free'])
+                if not task.get('list_id'):
+                    raise ValueError("自学任务缺少单元信息")
+            elif any(task.get(key) is None for key in ('task_id', 'task_type', 'release_id')):
+                raise ValueError("班级任务缺少任务信息")
+            if not task.get('course_id'):
+                raise ValueError("任务缺少课程信息")
+            tasks.append(task)
+        return tasks
+
+
 class UiMainWindow(QMainWindow):
+    shutdown_ready = QtCore.pyqtSignal()
     output = "软件初始化成功！"
 
     def __init__(self, public_info, root_path, main_logger, task_worker_class):
@@ -39,6 +103,7 @@ class UiMainWindow(QMainWindow):
         self._stopping = False
         self._close_pending = False
         self._outcome = None
+        self.account_worker = None
         self.update_thread = None
         self.builtin_dialog = None
         self.setupUi(self)
@@ -339,7 +404,7 @@ class UiMainWindow(QMainWindow):
         requests.clear_token()
 
     def token_login(self):
-        if self.task_worker is not None or self._close_pending:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending:
             return
         # 重新登录从未登录状态开始。任何失败均不能遗留上一账号的列表或会话。
         self._clear_account()
@@ -348,10 +413,49 @@ class UiMainWindow(QMainWindow):
         if not candidate:
             self.warn_info.setText("登录失败！请输入token！")
             return
+        self.warn_info.setText("正在登录…")
+        set_log_token(candidate)
+        self._start_account_worker(AccountWorker(candidate=candidate))
+
+    def _start_account_worker(self, worker):
+        self.account_worker = worker
         self.set_ui_enabled(False)
+        worker.finished.connect(self._account_finished)
         try:
-            set_log_token(candidate)
-            result = verify_token(candidate)
+            worker.start()
+        except Exception as exc:
+            worker.error = exc
+            self._account_finished()
+
+    def _account_finished(self):
+        worker = self.account_worker
+        if worker is None:
+            return
+        self.account_worker = None
+        worker.deleteLater()
+        if self._close_pending:
+            set_log_token(self.token)
+            self.close()
+            return
+        if worker.cancelled.is_set():
+            set_log_token(self.token)
+            if worker.candidate:
+                self.warn_info.setText("已取消登录")
+            else:
+                self.update_output_info("已取消获取任务列表")
+            self.set_ui_enabled(True)
+            return
+        if worker.candidate:
+            self._login_finished(worker)
+        else:
+            self._tasks_finished(worker)
+
+    def _login_finished(self, worker):
+        candidate = worker.candidate
+        try:
+            if worker.error is not None:
+                raise worker.error
+            result = worker.result
             if isinstance(result, int):
                 reasons = {
                     1: "token已过期，请重新获取！",
@@ -387,54 +491,26 @@ class UiMainWindow(QMainWindow):
             self.set_ui_enabled(True)
         self.get_task_list()
 
-    def _fetch_task_list(self):
-        info = self.public_info
-        if self.self_study_task.isChecked():
-            self.update_output_info("开始获取：自学任务")
-            get_self_study_tasks(info)
-        else:
-            info._task_choices = 1 if self.learn_task.isChecked() else 2
-            self.update_output_info("开始获取：班级学习任务" if info._task_choices == 1 else "开始获取：班级测试任务")
-            get_class_task(info, 1)
-            # 用第一页的总数确定上限，防止翻页过程中总数变化造成无休止的请求。
-            for page in range(2, (info.task_total_count + 9) // 10 + 1):
-                if info.task_total_count <= (page - 1) * 10:
-                    break
-                get_class_task(info, page)
-            get_all_task(info)
-
-        # 先验证整批数据，再展示和启用任务操作。课程级字段只在自学条目缺失时补充。
-        tasks = []
-        for raw in info.task_list:
-            if not isinstance(raw, dict) or not isinstance(raw.get('task_name'), str) or not raw['task_name'].strip():
-                raise ValueError("任务数据缺少有效的任务名称")
-            task = dict(raw)
-            task['progress'] = task.get('progress') or 0
-            if not isinstance(task['progress'], (int, float)):
-                raise ValueError("任务进度格式错误")
-            if self.self_study_task.isChecked():
-                course = info.self_study_course
-                task['task_type'] = 3
-                task['course_id'] = task.get('course_id') or course.get('course_id') or info.course_id
-                if course.get('free') is not None:
-                    task.setdefault('free', course['free'])
-                if not task.get('list_id'):
-                    raise ValueError("自学任务缺少单元信息")
-            elif any(task.get(key) is None for key in ('task_id', 'task_type', 'release_id')):
-                raise ValueError("班级任务缺少任务信息")
-            if not task.get('course_id'):
-                raise ValueError("任务缺少课程信息")
-            tasks.append(task)
-        return tasks
-
     def get_task_list(self):
-        if self.task_worker is not None or self._close_pending:
+        if (self.task_worker is not None or self.account_worker is not None
+                or self.builtin_dialog is not None or self._close_pending):
             return
         self._clear_task_list()
         if not self.token:
             return
+        choice = 3 if self.self_study_task.isChecked() else (1 if self.learn_task.isChecked() else 2)
+        self.update_output_info("开始获取：" + {1: "班级学习任务", 2: "班级测试任务", 3: "自学任务"}[choice])
+        info = copy(self.public_info)
+        info.clear_task_list()
+        self._start_account_worker(AccountWorker(info=info, choice=choice))
+
+    def _tasks_finished(self, worker):
         try:
-            tasks = self._fetch_task_list()
+            if worker.error is not None:
+                raise worker.error
+            tasks = worker.result
+            self.public_info.self_study_course = worker.info.self_study_course
+            self.public_info._task_choices = worker.choice
             for row, task in enumerate(tasks):
                 self.task_list.insertRow(row)
                 self._build_task_row(row, task)
@@ -590,7 +666,7 @@ class UiMainWindow(QMainWindow):
             self.main_logger.error(f"选择任务行失败: {e}")
 
     def start(self):
-        if self.task_worker is not None or self._close_pending or not self.token:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending or not self.token:
             return
         try:
             current_item = self.task_list.currentItem()
@@ -630,7 +706,7 @@ class UiMainWindow(QMainWindow):
     def start_batch(self):
         """一键刷题：按顺序自动执行列表中所有未完成的任务"""
         try:
-            if self.task_worker is not None or self._close_pending:
+            if self.task_worker is not None or self.account_worker is not None or self._close_pending:
                 return
             if not self.token:
                 self.update_output_info("请先登录后再使用一键刷题")
@@ -674,7 +750,7 @@ class UiMainWindow(QMainWindow):
             self.update_output_info(f"运行出错，错误信息：{e}")
 
     def _start_worker(self, tasks, *, batch):
-        if self.task_worker is not None or self._close_pending or not self.token:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending or not self.token:
             return
         self._refresh_timer.stop()
         self._batch_mode = batch
@@ -870,7 +946,7 @@ class UiMainWindow(QMainWindow):
         打开获取 token 界面
         :return:
         """
-        if self.task_worker is not None or self._close_pending:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending:
             return
         if sys.platform != 'win32':
             QMessageBox.information(
@@ -890,9 +966,13 @@ class UiMainWindow(QMainWindow):
         打开内置 token 获取功能
         :return:
         """
-        if self.task_worker is not None or self._close_pending or self.builtin_dialog is not None:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending or self.builtin_dialog is not None:
             return
         self.main_logger.info("点击打开内置 Token 获取窗口")
+        # exec() 会继续派发定时器事件，不能让旧账号的延时刷新抢占登录线程。
+        remaining = self._refresh_timer.remainingTime()
+        self._refresh_timer.stop()
+        previous_token = self.token
         try:
             from view.builtin_token import BuiltinTokenDialog
             fetch_token_path = os.path.join(self.root_path, "get token", "fetch_token")
@@ -914,6 +994,9 @@ class UiMainWindow(QMainWindow):
                 self.builtin_dialog = None
             if self._close_pending:
                 QtCore.QTimer.singleShot(0, self.close)
+            elif (remaining >= 0 and self.token and self.token == previous_token
+                  and self.account_worker is None and self.task_worker is None):
+                self._refresh_timer.start(remaining)
 
     def on_builtin_token_captured(self, token):
         """
@@ -921,7 +1004,7 @@ class UiMainWindow(QMainWindow):
         :param token:
         :return:
         """
-        if self.task_worker is not None or self._close_pending:
+        if self.task_worker is not None or self.account_worker is not None or self._close_pending:
             return
         if token:
             self.token_input.setText(token)
@@ -938,14 +1021,17 @@ class UiMainWindow(QMainWindow):
                 self.token_login()
 
     def set_ui_enabled(self, enabled):
-        enabled = enabled and self.task_worker is None and not self._close_pending
+        enabled = enabled and self.task_worker is None and self.account_worker is None and not self._close_pending
         for widget in (self.token_input, self.login, self.btn_get_token, self.learn_task, self.test_task,
                        self.self_study_task, self.task_list, self.menu, self.menu_2):
             widget.setEnabled(enabled)
         can_start = enabled and bool(self.token and self.public_info.task_list)
         self.start_task.setEnabled(can_start)
         self.batch_start.setEnabled(can_start)
-        self.stop_task.setEnabled(self.task_worker is not None and not self._stopping)
+        self.stop_task.setText("取消请求" if self.account_worker else "中止任务")
+        self.stop_task.setEnabled(not self._close_pending and (
+            (self.account_worker is not None and not self.account_worker.cancelled.is_set())
+            or (self.task_worker is not None and not self._stopping)))
 
     def _request_stop(self):
         if self.task_worker is None or self._stopping:
@@ -956,6 +1042,11 @@ class UiMainWindow(QMainWindow):
         self.update_output_info("正在中止任务，等待当前操作退出…")
 
     def stop_current_task(self):
+        if self.account_worker is not None:
+            self.account_worker.cancel()
+            self.stop_task.setEnabled(False)
+            self.update_output_info("正在取消，等待当前网络请求结束…")
+            return
         worker = self.task_worker
         if worker is None or self._stopping:
             return
@@ -973,15 +1064,30 @@ class UiMainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        if not self._close_pending:
+            for name in ('settings', 'use_introduction'):
+                window = getattr(self, name, None)
+                if window is not None:
+                    window.close()
         self._close_pending = True
         self._refresh_timer.stop()
         self._task_state_timer.stop()
-        if self.task_worker is not None or self.update_thread is not None or self.builtin_dialog is not None:
+        if self.task_worker or self.account_worker or self.update_thread or self.builtin_dialog:
             event.ignore()
             self.set_ui_enabled(False)
-            self._request_stop()
-            if self.builtin_dialog is not None:
+            if self.task_worker is not None:
+                self.setWindowTitle("正在停止任务…")
+                self._request_stop()
+            elif self.builtin_dialog is not None:
+                self.setWindowTitle("正在恢复系统网络设置…")
                 self.builtin_dialog.reject()
-            self.setWindowTitle("正在关闭，等待后台操作退出…")
+            elif self.account_worker is not None:
+                self.account_worker.cancel()
+                self.setWindowTitle("正在结束登录或任务列表请求…")
+            else:
+                # 检查更新无需用户等待。事件循环继续运行，直到线程正常退出。
+                self.hide()
             return
         super().closeEvent(event)
+        if event.isAccepted():
+            self.shutdown_ready.emit()
