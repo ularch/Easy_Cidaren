@@ -5,6 +5,37 @@ from log.log import Log
 from util.storage import data_path, load_resource, merge_pool, read_object, update_object
 
 
+def _load_settings(resource, personal):
+    # 最后一层兜底只用于资源缺失或损坏，正常情况下以发行配置为准。
+    settings = dict(min_time=1, max_time=2, spend_min_time=5, spend_max_time=15,
+                    br_choices=True, accept_encoding='gzip, deflate, br',
+                    version='0', know_version='0', read=False, play_music=True,
+                    music_path='', compat_mode=False, self_learn_lib=True, self_learn_pool=True)
+    for path in (resource, personal):
+        try:
+            layer = read_object(path)
+        except (OSError, ValueError, RecursionError) as exc:
+            Log("public_info").warning(f"无法读取配置，沿用默认值 ({type(exc).__name__})")
+            continue
+        if path == personal:
+            layer.pop('version', None)
+        for key, value in layer.items():
+            if key not in settings:
+                continue
+            valid = type(value) is type(settings[key])
+            if valid and type(value) is int:
+                valid = 0 <= value <= 2147483647
+            if valid and key == 'accept_encoding':
+                valid = bool(value) and value.isascii() and value.isprintable() and not value[0].isspace()
+            elif valid and isinstance(value, str):
+                valid = not any(c in value for c in '\r\n\0')
+            if valid:
+                settings[key] = value
+            else:
+                Log("public_info").warning(f"配置字段 {key} 无效，沿用默认值")
+    return settings
+
+
 def _normalize_interval(min_time, max_time):
     min_time, max_time = int(min_time), int(max_time)
     # 旧配置的 0/0 仍使用默认区间, 其余值统一限制为至少 1 秒。
@@ -17,19 +48,13 @@ class PublicInfo:
     def __init__(self, path):
         self.path = path
         self._settings_path = data_path(path, 'config.json')
-        user_config = read_object(Path(path) / 'config/config.json')
-        try:
-            overrides = read_object(self._settings_path)
-            overrides.pop('version', None)  # 当前程序版本始终由发行资源决定
-            user_config.update(overrides)
-        except (OSError, ValueError) as exc:
-            Log("public_info").warning(f"无法读取个人配置，使用初始设置: {exc}")
+        user_config = _load_settings(Path(path) / 'config/config.json', self._settings_path)
         min_time, max_time = _normalize_interval(
             user_config.get('min_time', 1), user_config.get('max_time', 2))
         self._min_time = min_time
         self._max_time = max_time
-        self._spend_min_time = user_config['spend_min_time']
-        self._spend_max_time = user_config['spend_max_time']
+        self._spend_min_time, self._spend_max_time = sorted(
+            (user_config['spend_min_time'], user_config['spend_max_time']))
         self._br_choices = user_config['br_choices']
         self._headers_accept_encoding = user_config['accept_encoding']
         self._version = user_config['version']

@@ -79,6 +79,28 @@ class StorageTests(unittest.TestCase):
         for path in self.data.iterdir():
             self.assertEqual(path.read_bytes(), b'{')
 
+    def test_invalid_personal_fields_fall_back_individually_without_rewriting(self):
+        personal = self.data / 'config.json'
+        storage.atomic_write_json(personal, dict(
+            min_time=None, max_time='abc', spend_min_time=True, spend_max_time=2**40,
+            read=True, play_music='false', music_path=[], accept_encoding='gzip\ninvalid',
+            version='9.9.9', self_learn_pool=False))
+        original = personal.read_bytes()
+        info = PublicInfo(self.root)
+        self.assertEqual((info.min_time, info.max_time, info.spend_min_time, info.spend_max_time),
+                         (1, 2, 5, 15))
+        self.assertEqual((info.read, info._self_learn_pool, info.version), (True, False, '1.0.0'))
+        self.assertEqual((info._play_music, info._music_path, info.accept_encoding),
+                         (True, '', 'gzip, deflate, br'))
+        self.assertEqual(personal.read_bytes(), original)
+
+    def test_invalid_resource_does_not_prevent_personal_settings_loading(self):
+        self.config.write_bytes(b'{')
+        storage.atomic_write_json(self.data / 'config.json', {'max_time': 7, 'read': True})
+        info = PublicInfo(self.root)
+        self.assertEqual((info.min_time, info.max_time, info.read), (1, 7, True))
+        self.assertEqual(self.config.read_bytes(), b'{')
+
     def test_settings_commit_before_state_change_and_version_tracks_resources(self):
         info = PublicInfo(self.root)
         original = self.config.read_bytes()

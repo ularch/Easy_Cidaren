@@ -38,6 +38,29 @@ class CleanupTests(unittest.TestCase):
         self.proc = self.spawn.return_value
         self.proc.poll.return_value = None
 
+    def test_frozen_missing_helper_stops_before_proxy_or_process(self):
+        errors = []
+        worker = service.TokenCaptureService(str(self.handoff.parent))
+        with patch.object(service.sys, 'frozen', True, create=True), \
+                patch.object(service.shutil, 'which', return_value=None), \
+                patch.object(service.os.path, 'exists', return_value=False), \
+                patch.dict(service.sys.modules, {'mitmproxy': Mock()}), \
+                patch.object(worker, '_is_port_in_use') as probe:
+            worker.start_capture(error_callback=errors.append)
+        self.assertIn('未找到独立的 mitmdump', errors[0])
+        probe.assert_not_called()
+        self.manager.enable_proxy.assert_not_called()
+        self.manager.disable_proxy.assert_not_called()
+        self.spawn.assert_not_called()
+        self.assertFalse(self.handoff.exists())
+
+    def test_frozen_can_still_find_external_helper(self):
+        with patch.object(service.sys, 'frozen', True, create=True), \
+                patch.object(service.os.path, 'exists', return_value=False), \
+                patch.object(service.shutil, 'which', return_value='external-helper'):
+            worker = service.TokenCaptureService(str(self.handoff.parent))
+            self.assertEqual(worker._find_mitmdump_cmd(), ['external-helper'])
+
     def test_stop_before_start_is_not_lost(self):
         self.worker.stop()
         self.worker.start_capture()

@@ -51,7 +51,11 @@ class TokenCaptureService:
         if os.path.exists(local_venv_bin) and os.access(local_venv_bin, os.X_OK):
             return [local_venv_bin]
 
-        # 4. 终极兜底：当前 python 环境执行 mitmproxy 模块入口
+        # 打包后 sys.executable 指向 GUI 自身，不能作为 Python 解释器。
+        if getattr(sys, 'frozen', False):
+            return None
+
+        # 4. 源码环境执行 mitmproxy 模块入口
         try:
             import mitmproxy
             return [sys.executable, "-c", "import sys; from mitmproxy.tools.main import mitmdump; sys.exit(mitmdump())"]
@@ -89,6 +93,8 @@ class TokenCaptureService:
             # 检查 mitmdump 是否可用（支持 venv 绝对路径、系统 PATH 及 Python 模块兜底）
             mitmdump_cmd = self._find_mitmdump_cmd()
             if not mitmdump_cmd:
+                if getattr(sys, 'frozen', False):
+                    raise RuntimeError("未找到独立的 mitmdump，内置工具无法启动。系统代理未修改，请手动输入 Token。")
                 raise RuntimeError("mitmdump 未找到，请先安装 mitmproxy: pip install mitmproxy")
             
             # 检查 8888 端口是否被占用

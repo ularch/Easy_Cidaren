@@ -30,6 +30,7 @@ class LogPrivacyTests(unittest.TestCase):
     def test_invalid_login_response_does_not_log_body(self):
         session = Mock()
         response = session.get.return_value
+        response.status_code = 200
         response.text = "private login response"
         response.json.side_effect = json.JSONDecodeError("invalid", response.text, 0)
         with patch.object(login.requests, "new_session", return_value=session), \

@@ -316,7 +316,9 @@ class WindowTests(unittest.TestCase):
         with patch.object(request_header.requests.Session, 'request') as send:
             request_header.class_task_request.get('https://example.invalid')
             self.assertEqual(send.call_args.kwargs['timeout'], request_header.REQUEST_TIMEOUT)
-            request_header.rqs_session.get('https://example.invalid', timeout=1)
+            self.assertFalse(send.call_args.kwargs['allow_redirects'])
+            request_header.rqs_session.get('https://example.invalid', timeout=1, allow_redirects=True)
+            self.assertFalse(send.call_args.kwargs['allow_redirects'])
             self.assertEqual(send.call_args.kwargs['timeout'], 1)
             request_header.rqs2_session.post('https://example.invalid', timeout=None, allow_redirects=True)
             self.assertEqual(send.call_args.kwargs['timeout'], request_header.REQUEST_TIMEOUT)

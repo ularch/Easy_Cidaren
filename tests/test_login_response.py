@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import unittest
+import requests
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -47,6 +48,16 @@ def response_of(payload, status=200):
 
 
 class VerifyTokenTests(unittest.TestCase):
+    def test_login_rejects_redirect_without_forwarding_credentials(self):
+        response = requests.Response()
+        response.status_code = 302
+        response.headers['Location'] = 'https://other.invalid/'
+        response._content = json.dumps(PASSPORT_OK).encode()
+        with patch.object(requests.adapters.HTTPAdapter, 'send', return_value=response) as send:
+            self.assertEqual(verify_token('dummy-token'), 2)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0].headers['Usertoken'], 'dummy-token')
+
     def call(self, payload=None, exc=None):
         session = Mock()
         if exc is None:

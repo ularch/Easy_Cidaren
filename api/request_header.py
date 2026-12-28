@@ -34,8 +34,8 @@ class _Session(requests.Session):
     def request(self, method, url, **kwargs):
         if kwargs.get('timeout') is None:
             kwargs['timeout'] = REQUEST_TIMEOUT
-        if method.upper() == 'POST':
-            kwargs['allow_redirects'] = False
+        # requests 跨域跳转时可能保留自定义 Usertoken 头。
+        kwargs['allow_redirects'] = False
         return super().request(method, url, **kwargs)
 
 

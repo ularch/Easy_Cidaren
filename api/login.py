@@ -20,6 +20,9 @@ def verify_token(token):
             response = session.get(basic_url + url)
         login.logger.info(f"压缩编码格式：{response.headers.get('Content-Encoding')}")
         response.raise_for_status()  # 检查HTTP状态码
+        if 300 <= response.status_code < 400:
+            login.logger.error("登录接口返回重定向，已停止请求")
+            return 2
         result = response.json()
     except requests.exceptions.HTTPError as e:
         login.logger.error(f"【HTTP请求错误】: {e}")
