@@ -17,8 +17,8 @@ class AnswerLibraryPathTests(unittest.TestCase):
     def test_read_and_write_use_module_directory(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as other:
             root = Path(directory)
-            config = root / 'config'
-            config.mkdir()
+            config = root / 'config/defaults'
+            config.mkdir(parents=True)
             data = {'测试释义': ['original phrase'], '_word_answers': {'测试释义': ['original']}}
             (config / 'answer_lib.json').write_text(json.dumps(data), encoding='utf-8')
             unrelated_config = Path(other) / 'config'
@@ -34,8 +34,8 @@ class AnswerLibraryPathTests(unittest.TestCase):
                 answer_lib.add_word_answer('测试释义', ['test'])
             stored = json.loads((root / 'runtime/config/answer_lib.json').read_text(encoding='utf-8'))
             self.assertEqual(json.loads((config / 'answer_lib.json').read_text(encoding='utf-8')), data)
-            self.assertEqual(stored['测试释义'], ['original phrase', 'test phrase'])
-            self.assertEqual(stored['_word_answers']['测试释义'], ['original', 'test'])
+            self.assertEqual(stored['测试释义'], ['test phrase'])
+            self.assertEqual(stored['_word_answers']['测试释义'], ['test'])
             self.assertEqual(json.loads(unrelated.read_text(encoding='utf-8')), unrelated_data)
 
     def test_loading_missing_library_does_not_create_directory(self):

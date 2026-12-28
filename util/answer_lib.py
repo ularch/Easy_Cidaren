@@ -2,7 +2,7 @@ import threading
 from pathlib import Path
 
 from log.log import Log
-from util.storage import atomic_write_json, data_path, legacy_data, load_resource, merge_answers, read_object
+from util.storage import atomic_write_json, data_path, load_resource, merge_answers, read_object
 
 answer_lib_logger = Log('answer_lib')
 
@@ -64,8 +64,7 @@ def _add(word_zh, values, *, words):
     with _lock:
         try:
             # 从最后一次成功保存的文件生成新快照。写入失败时缓存保持不变，允许重试。
-            root = Path(__file__).resolve().parents[1]
-            personal = read_object(_lib_path(), legacy_data(root, LIB_FILE))
+            personal = read_object(_lib_path())
             candidate = merge_answers(personal, {})
             entries = candidate.setdefault(WORD_KEY, {}) if words else candidate
             previous = entries.get(word_zh, [])

@@ -120,8 +120,9 @@ class StorageTests(unittest.TestCase):
                          ('1.1.0', 8, True, '2.0.0'))
 
     def test_word_pool_preserves_local_history_and_can_retry(self):
-        legacy = self.source / 'word_pool.json'
-        legacy.write_bytes(b'{"legacy":"old"}')
+        self.data.mkdir(parents=True)
+        history = self.data / 'word_pool.json'
+        history.write_bytes(b'{"legacy":"old"}')
         info = PublicInfo(self.root)
         info.get_word_list_result = {'data': {'word_list': [{'word_zh': 'current', 'word': 'new'}]}}
         with patch.object(os, 'replace', side_effect=OSError('disk full')):
@@ -130,7 +131,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(PublicInfo(self.root).word_dict, {'legacy': 'old'})
         handle_word_result(info)
         self.assertEqual(PublicInfo(self.root).word_dict, info.word_dict)
-        self.assertEqual(json.loads(legacy.read_bytes()), {'legacy': 'old'})
+        self.assertEqual(json.loads(history.read_bytes()), info.word_dict)
 
     def test_frozen_app_writes_to_per_user_directory_only(self):
         local = self.root / 'profile'
@@ -149,13 +150,28 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({p.name for p in (local / 'Easy_Cidaren/config').iterdir()},
                          {'answer_lib.json', 'wrong_memory.json', 'config.json', 'word_pool.json'})
 
-    def test_source_cache_is_copied_without_modifying_previous_database(self):
+    def test_source_ignores_old_json_files_even_on_first_write(self):
+        for name in ('answer_lib.json', 'word_pool.json', 'wrong_memory.json'):
+            storage.atomic_write_json(self.source / name, {'old': ['old'] if name == 'answer_lib.json' else 'old'})
+        self.assertIsNone(answer_lib.lookup('old'))
+        self.assertEqual(wrong_memory.load_memory(), {})
+        info = PublicInfo(self.root)
+        self.assertEqual(info.word_dict, {})
+        info.get_word_list_result = {'data': {'word_list': []}}
+        handle_word_result(info)
+        answer_lib.add_answer('new', ['new'])
+        wrong_memory.record(17, 'new', '', ['new'])
+        for name in ('answer_lib.json', 'word_pool.json', 'wrong_memory.json'):
+            self.assertNotIn('old', storage.read_object(self.data / name))
+            self.assertIn('old', storage.read_object(self.source / name))
+
+    def test_source_cache_ignores_previous_database(self):
         legacy = self.source / 'word_cache.sqlite3'
         key = ('unit', 'course', 'term')
         with patch.object(word_cache, '_cache_path', return_value=legacy):
             self.assertTrue(word_cache.save(key, {'item': 'old'}))
         original = legacy.read_bytes()
-        self.assertEqual(word_cache.lookup(key), {'item': 'old'})
+        self.assertIsNone(word_cache.lookup(key))
         self.assertTrue(word_cache.save(key, {'item': 'new'}))
         self.assertEqual(word_cache.lookup(key), {'item': 'new'})
         self.assertEqual(legacy.read_bytes(), original)

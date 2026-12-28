@@ -154,20 +154,6 @@ class WindowTests(unittest.TestCase):
             QTest.qWait(5)
         self.assertTrue(predicate())
 
-    def test_migration_action_requires_selection_and_confirmation(self):
-        with patch.object(main_window.QtWidgets.QFileDialog, 'getExistingDirectory',
-                          side_effect=['', 'old', 'old']), \
-                patch.object(QMessageBox, 'question', side_effect=[QMessageBox.StandardButton.No,
-                                                                  QMessageBox.StandardButton.Yes]), \
-                patch.object(QMessageBox, 'information'), \
-                patch.object(main_window, 'migrate_directory', return_value={'config.json': '已导入'}) as migrate:
-            self.window.action_migrate.trigger()
-            self.window.action_migrate.trigger()
-            migrate.assert_not_called()
-            self.window.action_migrate.trigger()
-            migrate.assert_called_once_with(ROOT, 'old')
-            self.assertTrue(self.window._close_pending)
-
     def test_failed_login_resets_both_account_and_session(self):
         request_header.set_token('previous')
         self.window.token_input.setText("new")

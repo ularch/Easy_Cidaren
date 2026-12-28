@@ -22,13 +22,12 @@ def data_path(root, name):
     return runtime_root(root) / 'config' / name
 
 
-def read_object(path, fallback=None):
-    """仅在文件不存在时读取旧数据。损坏的文件不可被空对象覆盖。"""
+def read_object(path):
     try:
         with Path(path).open(encoding='utf-8') as stream:
             data = json.load(stream)
     except FileNotFoundError:
-        return read_object(fallback) if fallback is not None else {}
+        return {}
     if not isinstance(data, dict):
         raise ValueError(f'{Path(path).name} 的顶层数据必须是对象')
     return data
@@ -56,18 +55,12 @@ def atomic_write_json(path, data):
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
 
 
-def update_object(path, changes, fallback=None):
+def update_object(path, changes):
     with _write_lock:
-        data = read_object(path, fallback)
+        data = read_object(path)
         data.update(changes)
         atomic_write_json(path, data)
         return data
-
-
-def legacy_data(root, name):
-    """源码旧目录可含个人记录。发行包中的同名目录只提供只读默认资源。"""
-    if not getattr(sys, 'frozen', False):
-        return Path(root) / 'config' / name
 
 
 def merge_answers(primary, extra):
@@ -107,11 +100,10 @@ def merge_pool(primary, extra):
 def load_resource(root, name, merge, warn):
     """按层容错。加载失败只跳过当前层，不用容错结果回写个人文件。"""
     base = Path(root) / 'config'
-    paths = [data_path(root, name), base / name]
-    if not getattr(sys, 'frozen', False):
-        paths.append(base / 'defaults' / name)
     result = {}
-    for path in paths:
+    if not getattr(sys, 'frozen', False):
+        base = base / 'defaults'
+    for path in (data_path(root, name), base / name):
         try:
             result = merge(result, read_object(path))
         except (OSError, ValueError, RecursionError) as exc:
